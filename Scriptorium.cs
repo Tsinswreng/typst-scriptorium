@@ -286,6 +286,7 @@ public static async Task CompileSingle(CompileOptions Options, CT Ct) {
 			// 單文件 HTML 不留外部 CSS：Article.css 內嵌成 <style>，冪等標記與 LinkHtmlStyle 同源。
 			var StyleContent = await File.ReadAllTextAsync(Root/Config.HtmlStyleSourceFileName, Ct);
 			EmbedHtmlStyle(Document, StyleContent);
+			CenterFigureImages(Document);
 			await File.WriteAllTextAsync(Options.OutputPath, Document.ToHtml(), Ct);
 		} else {
 			// .md 從同一份已內嵌圖片的 HTML 轉出，圖片因此同樣是 data URI。
@@ -466,6 +467,45 @@ public static void EmbedHtmlStyle(AngleSharp.Dom.IDocument Document, string Styl
 	Head.AppendChild(Style);
 }
 
+public static void CenterFigureImages(AngleSharp.Dom.IDocument Document) {
+	// HTML 靶的「圖居中」原本只寫在 Article.css／site.css 的 figure{text-align:center} 裏，
+	// 所以同一份 HTML 交給不帶這些樣式的宿主（原始片段、剪貼到別的站、編輯器預覽）就靠左。
+	// 居中語義因此內聯到 figure 與其內的 img 上，樣式表在不在都能居中。
+	// 只處理含圖片的 figure：表格 figure 不動，免得 text-align 繼承進儲存格
+	// （PDF 靶的表格文字是左對齊的）。
+	// 不動 DOM 結構與順序，故編號、錨點、figcaption 位置（含表格 caption 在表上方）都不受影響。
+	foreach (var Figure in Document.QuerySelectorAll(Config.HtmlFigureSelector)) {
+		var Images = Figure.QuerySelectorAll("img");
+		if (Images.Length == 0) {
+			continue;
+		}
+		MergeInlineStyle(Figure, Config.HtmlFigureInlineStyle);
+		foreach (var Image in Images) {
+			MergeInlineStyle(Image, Config.HtmlFigureImageInlineStyle);
+		}
+	}
+}
+
+public static void MergeInlineStyle(AngleSharp.Dom.IElement Element, string Declaration) {
+	// Typst 對原生 image() 的導出已帶 style="display: block; width: …"，直接覆蓋會丟掉原值，
+	// 故與既有值合併；行內樣式重複宣告時後寫的生效，本處追加在尾部。
+	var Existing = Element.GetAttribute("style");
+	var Merged = string.IsNullOrWhiteSpace(Existing)
+		? Declaration
+		: $"{Existing!.TrimEnd().TrimEnd(';')}; {Declaration}";
+	Element.SetAttribute("style", Merged);
+}
+
+public static async Task CenterHtmlFigureImages(string HtmlPath, CT Ct) {
+	// Build 管線的後處理入口：HTML 由 typst 直接寫檔，故在此重新解析、補樣式、寫回。
+	// 與 RewriteHtmlImages 一樣只碰已生成的 HTML，不改 Typst 正文。
+	var Html = await File.ReadAllTextAsync(HtmlPath, Ct);
+	var Context = BrowsingContext.New(Configuration.Default);
+	var Document = await Context.OpenAsync(Requester => Requester.Content(Html), Ct);
+	CenterFigureImages(Document);
+	await File.WriteAllTextAsync(HtmlPath, Document.ToHtml(), Ct);
+}
+
 public static string RequireManifestPath(IList<string> Arguments) {
 	// 命令列路徑轉成絕對路徑；項目內相對路徑之後都以它的目錄為基準。
 	// 目前只有 check 和 build 接受 manifest 參數，build-all/list 使用自動掃描。
@@ -611,6 +651,9 @@ public static async Task Build(string ManifestPath, Pth OutRoot, CT Ct, bool Pre
 	foreach (var HtmlPath in HtmlPaths) {
 		// RewriteHtmlImages 必須在 Markdown 前執行，確保 Markdown 看到的是可搬運的相對路徑。
 		await RewriteHtmlImages(HtmlPath, Output, Ct);
+		// 居中語義內聯到 figure／img；與樣式表是否被宿主保留無關。
+		// 放在 Markdown 轉換之前也無妨：ReverseMarkdown 只取屬性之外的內容。
+		await CenterHtmlFigureImages(HtmlPath, Ct);
 	}
 
 	// Markdown 由現成的 ReverseMarkdown 庫從已處理 HTML 生成，不自製 HTML-to-Markdown 解析器。
@@ -1329,6 +1372,23 @@ sealed class MvnConfig {
 	public string CompileImageFormat { get; } = "png";
 	// AngleSharp 查询带图片 marker 的 img 元素。
 	public string HtmlImageSelector { get; } = "img[class]";
+	// 需要内联居中語義的 figure 及其内部的 img。
+	// 居中原本只由 Article.css／site.css 的 figure{text-align:center} 提供，
+	// 不帶外部樣式的原始 HTML（正文片段、貼到別的站）裏圖片就靠左。
+	public string HtmlFigureSelector { get; } = "figure";
+	// figure 的行內樣式：text-align 讓內聯圖在無樣式時也居中；
+	// text-indent 歸零是爲了擋住列表項繼承下來的首行縮進
+	// （Article.css 的 li{text-indent:2em} 會穿透 figure 內層塊，把圖擠偏半個縮進）。
+	public string HtmlFigureInlineStyle { get; } = "text-align: center; text-indent: 0";
+	// img 的行內樣式：
+	// + max-width／height 讓過寬的圖先縮到欄寬；
+	//   沒有這一條，寬度大於欄寬的行內圖會從行的起點往右溢出，
+	//   父元素的 text-align 對「比行盒還寬的內容」無能爲力（實測 4961px 的圖溢出右緣、
+	//   左緣頂着正文左邊界，看上去就是沒居中）。樣式表裏的值本來就是這兩個。
+	// + auto 外距：宿主樣式把 img 改成 display:block 時（Typst 對原生 image()
+	//   的 HTML 導出本身就帶 display:block），父元素的 text-align 對塊級圖無效，
+	//   只能靠自動外距居中；圖是行內時 auto 外距按 0 計算，無副作用。
+	public string HtmlFigureImageInlineStyle { get; } = "max-width: 100%; height: auto; margin-left: auto; margin-right: auto";
 	// Markdown 转换时保留的正文容器选择器。
 	public string HtmlArticleSelector { get; } = "article";
 	// 共用 CSS 檔名；同一項目的 HTML 與它位於同一發布目錄。
