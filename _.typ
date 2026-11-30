@@ -535,8 +535,10 @@
 		// 標記 •‣– 按深度循環、enum 編號路徑顯式攜帶）；
 		// HTML 靶保持原生 li（層級、標記、編號全原生），
 		// 首行縮進由 Article.css 的 li text-indent 補。
-		show list: it => if Target == Targets.Html { it } else { Render(it, 1) }
-		show enum: it => if Target == Targets.Html { it } else { Render(it, 1) }
+		// 樣式跟實際導出格式走，不跟項目靶別走：HTML 導出保持原生 list/enum 語義，
+		// 只有分頁輸出才用 Render 重畫樣式。這樣不 show 或走 tinymist 導出時列表仍是列表。
+		show list: it => context { if target() == "paged" { Render(it, 1) } else { it } }
+		show enum: it => context { if target() == "paged" { Render(it, 1) } else { it } }
 		if false{//debug only
 			show par: it => block(
 			stroke: (left: 2pt + red),
