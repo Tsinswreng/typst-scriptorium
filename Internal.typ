@@ -38,12 +38,12 @@
 				#{
 					show list: it => Render(it, Depth + 1)
 					show enum: it => Render(it, Depth + 1, Path: ChildEnumPath)
-					// 把當前層級暴露給項內容（列表門面用它決定正文的縮進），項結束後還原。
+					// 把當前層級暴露給項內容（列表門面用它決定正文的縮進）。
+					// 用相對加減，不用「讀舊值再絕對寫回」：後者在多輪佈局下不收斂。
 					context {
-						let prev = ListDepth.get()
-						ListDepth.update(_ => Depth)
+						ListDepth.update(n => n + 1)
 						Item.body
-						ListDepth.update(_ => prev)
+						ListDepth.update(n => n - 1)
 					}
 				}
 			]
