@@ -4,6 +4,9 @@
 // 「頂層列表」由容器把 body 的直接子項收進 list/enum；
 // 項裏再嵌的裸項（沒有再包一層容器）由 _Fill 遞歸補成子列表。
 
+#import "Enum/Cfg.typ" as Cfg
+#import "Internal.typ": ListDepth
+
 #let _IsItem(c) = type(c) == content and c.func() == list.item
 
 #let _Kids(c) = if c.has("children") { c.children } else { (c,) }
@@ -79,5 +82,18 @@
 /// -> content
 #let I(..args) = {
 	let p = args.pos()
-	list.item(if p.len() == 1 { p.at(0) } else { p.at(0) + linebreak() + p.at(1) })
+	if p.len() == 1 { return list.item(p.at(0)) }
+	let body = p.at(1)
+	// 正文若本身就是塊級內容（例如只有子項），不要插換行與縮進，
+	// 否則會在標題與子列表之間多出一行空行。
+	let first = _Kids(body).find(c => not _IsGap(c))
+	let blocky = first != none and (c => {
+		let f2 = c.func()
+		_IsItem(c) or f2 == list or f2 == enum or f2 == block or f2 == grid or f2 == table or f2 == figure or f2 == image
+	})(first)
+	if blocky { return list.item(p.at(0) + body) }
+	// 正文另起一行，縮進對齊子列表的標記列（層級由列表渲染器暴露）。
+	// 縮進要先 let 出來：直接寫 `context { ... } + body` 會把 body 一併吞進 context。
+	let indent = context { h(Cfg.ListIndent * (ListDepth.get() + 1)) }
+	list.item(p.at(0) + linebreak() + indent + body)
 }

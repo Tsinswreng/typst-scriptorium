@@ -1,5 +1,6 @@
 #import "Enum/Cfg.typ" as Cfg
 // 列表層級標記數組（原生默認 •‣– 循環），供 _Show 的列表手動重造用。
+#let ListDepth = state("tswg-scrptm-list-depth", 0)
 #let ListMarkers = ([•], [‣], [–])
 
 // 列表手動重造（PDF 靶）：首行縮進（D×縮進量）、續行頂格。
@@ -37,7 +38,13 @@
 				#{
 					show list: it => Render(it, Depth + 1)
 					show enum: it => Render(it, Depth + 1, Path: ChildEnumPath)
-					Item.body
+					// 把當前層級暴露給項內容（列表門面用它決定正文的縮進），項結束後還原。
+					context {
+						let prev = ListDepth.get()
+						ListDepth.update(_ => Depth)
+						Item.body
+						ListDepth.update(_ => prev)
+					}
 				}
 			]
 		})
