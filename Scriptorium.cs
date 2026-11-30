@@ -1,16 +1,17 @@
-#!/usr/bin/env dotnet-script
 // Scriptorium：以 Typst 文檔入口 manifest 構建可搬運的發布副本。
+// 運行形態為 .NET 10+ file-based app（dotnet run Scriptorium.cs）；
+// 被含文件中的 #:package 需要 SDK 11（或 10.0.300+ 設 ExperimentalFileBasedProgramEnableTransitiveDirectives=true）。
 //
 // 本腳本的核心順序是：讀 manifest -> 複製項目 -> 生成文檔 -> 編譯 HTML
 // -> 從 HTML 發現圖片 -> 生成圖片資產 -> 編譯 PDF -> 修正 HTML 圖片路徑
 // -> 生成 Markdown -> 寫入共用 CSS 並連結 HTML。順序改動可能會讓資產或輸出失效。
 //
-// dotnet script Scriptorium.csx check AltNav/_Manifest.typ
-// dotnet script Scriptorium.csx build AltNav/_Manifest.typ
-// dotnet script Scriptorium.csx list
-// dotnet script Scriptorium.csx build-all
-// dotnet script Scriptorium.csx zhihu _Publish/AltNav/Main.html -o _Publish/AltNav/Main.zhihu.html --images zhihu-images.txt
-// dotnet script Scriptorium.csx compile Doc.typ -o Doc.html [--root .]
+// dotnet run Scriptorium.cs check AltNav/_Manifest.typ
+// dotnet run Scriptorium.cs build AltNav/_Manifest.typ
+// dotnet run Scriptorium.cs list
+// dotnet run Scriptorium.cs build-all
+// dotnet run Scriptorium.cs zhihu _Publish/AltNav/Main.html -o _Publish/AltNav/Main.zhihu.html --images zhihu-images.txt
+// dotnet run Scriptorium.cs compile Doc.typ -o Doc.html [--root .]
 //
 // compile 繞過 manifest 與 _Publish：單一文檔按 -o 擴展名直出。
 // .html 是自包含單文件（Article.css 與圖片全部內嵌；.gen 圖源現場編成 PNG 再內嵌）；
@@ -22,12 +23,12 @@
 
 // CsSh 負責命令列、檔案複製、目錄操作和 glob；AngleSharp 只負責解析已生成的 HTML。
 // 這個邊界很重要：C# 不解析 Typst 正文，也不使用正則表達式掃描 ImgGen(...)。
-#r "nuget: Tsinswreng.CsSh, 0.3.0-alpha"
-#r "nuget: AngleSharp, 1.7.0"
-#r "nuget: ReverseMarkdown, 5.0.0"
-#r "nuget: OpenCC, 0.1.0"
-
-#nullable enable
+#:package Tsinswreng.CsSh@0.3.0-alpha
+#:package AngleSharp@1.7.0
+#:package ReverseMarkdown@5.0.0
+#:package OpenCC@0.1.0
+// 腳本用不到 AOT 發布；關掉以免 restore 拉 ILCompiler 報 NU1903 漏洞警告。
+#:property PublishAot=false
 
 using AngleSharp;
 using OpenCC;
@@ -39,99 +40,97 @@ using Tsinswreng.CsSh;
 using static Tsinswreng.CsSh.ShGlobal;
 using CT = System.Threading.CancellationToken;
 
-// MvnConfig 是腳本級配置，不是項目 manifest；所有可調整值只在這個類中定義一次。
-var Config = new MvnConfig();
-// ManifestV1 是 _Manifest.typ 中 metadata 的 label；不要把正文文件當 manifest 讀取。
-// label 和文件名也只在 MvnConfig 內定義一次。
+// 腳本全局收編爲 Scriptorium 靜態類成員：cs（file-based app）沒有 csx 的頂層變量傳播，
+// 頂層語句也不能出現在會被 #:include 的文件裏，故入口與成員都住在這一個類裏。
+// 入口採顯式 Main（非頂層語句）：本文件被消費者（如 _Mvn/BuildAll.cs）#:include 時，
+// 消費者的頂層語句成爲唯一入口點，此 Main 由編譯器自動忽略（CS7022 警告，屬預期），
+// 靜態成員照常可用——等價於 csx 版 IsEntry 守衛的「被載模式」，且無需自造判別。
+static class Scriptorium {
+	// 自錨取本文件所在目錄。
+	// 屬性必須掛在函數自己的參數上，函數體內轉調會錨死在中間函數的文件（教訓見 AiMemory/CsxMainGuard.typ）。
+	static string? SelfPath([System.Runtime.CompilerServices.CallerFilePath] string? Me = null) => Me;
+	// MvnConfig 是腳本級配置，不是項目 manifest；所有可調整值只在這個類中定義一次。
+	// ManifestV1 是 _Manifest.typ 中 metadata 的 label；不要把正文文件當 manifest 讀取。
+	// label 和文件名也只在 MvnConfig 內定義一次。
+	public static MvnConfig Config {get;} = new();
+	// 全局取消令牌：原 csx 頂層變量；消費者（BuildAll）也直接用它。
+	public static CT Ct {get;} = CT.None;
+	// Root 固定爲本腳本所在目錄；Publish 是省略 -o 時的默認輸出根。
+	// 不用 CsxDir()：實測它錨定到*入口*腳本的目錄，被 #:include 時（如 _Mvn/BuildAll.cs）
+	// 會錯指到加載者所在目錄；[CallerFilePath] 錨定*聲明文件*，恆爲本倉庫根。
+	public static Pth Root {get;} = FullPath(Path.GetDirectoryName(Path.GetFullPath(SelfPath()!))!);
+	public static Pth Publish {get;} = Root/Config.PublishDirectoryName;
+	// MVN_TYPST_PATH 可指向未加入 PATH 的便攜版 Typst；未設置時交給 PATH 查找 typst。
+	public static string Typst {get;} = GetEnv(Config.TypstEnvironmentVariableName) ?? Config.DefaultTypstExecutable;
+	// 讀取 Typst query 輸出的 JSON；欄位名稱保持與 metadata 一致。
+	// WriteIndented 只影響發布的 manifest.json，不影響輸入 manifest 的解析。
+	public static JsonSerializerOptions Json {get;} = Config.JsonSerializerOptions;
 
-// Root 固定為本腳本所在目錄；Publish 是省略 -o 時的默認輸出根。
-// 不用 CsxDir()：實測它錨定到*入口*腳本的目錄，被 #load 時（如 _Mvn/BuildAll.csx）
-// 會錯指到加載者所在目錄；[CallerFilePath] 錨定*聲明文件*，恆爲本倉庫根。
-// 教訓：該屬性必須掛在函數自己的參數上，函數體內轉調會錨死在中間函數的文件。
-string? SelfPath([System.Runtime.CompilerServices.CallerFilePath] string? Me = null) => Me;
-var Ct = CT.None;
-var Root = FullPath(Path.GetDirectoryName(Path.GetFullPath(SelfPath()!))!);
-var Publish = Root/Config.PublishDirectoryName;
-// MVN_TYPST_PATH 可指向未加入 PATH 的便攜版 Typst；未設置時交給 PATH 查找 typst。
-var Typst = GetEnv(Config.TypstEnvironmentVariableName) ?? Config.DefaultTypstExecutable;
-// 讀取 Typst query 輸出的 JSON；欄位名稱保持與 metadata 一致。
-// WriteIndented 只影響發布的 manifest.json，不影響輸入 manifest 的解析。
-var Json = Config.JsonSerializerOptions;
+	// ── 入口分派（原 csx 入口守衛內的命令分派；Main 直接執行＝csx 的守衛 true 分支）──
+	public static async Task<int> Main(string[] Args) {
+		// 無參數時只顯示用法，不建立或刪除任何文件。
+		// 沒有命令時不猜測用戶意圖，也不執行默認 build，避免意外修改 _Publish。
+		if (Args.Length == 0) {
+			Echo(Config.UsageText);
+			return 2;
+		}
 
-// ── 入口守衛（csx 版 if __name__ == '__main__'；配方與實測見 AiMemory/CsxMainGuard.typ）──
-// dotnet-script 沒有內建主模組判別：以 [CallerFilePath]（此頂層調用處＝本文件）
-// 對比宿主命令行裏第一個存在於磁盤的 .csx（即入口腳本）。
-// 被 #load 時守衛爲 false：頂層初始化與全部函數照常暴露給加載者，命令分派整段跳過。
-bool IsEntry([System.Runtime.CompilerServices.CallerFilePath] string? Me = null) {
-	var Entry = Environment.GetCommandLineArgs()
-		.FirstOrDefault(Arg => Arg.EndsWith(".csx", StringComparison.OrdinalIgnoreCase) && File.Exists(Arg));
-	return Me is not null && Entry is not null
-		&& string.Equals(Path.GetFullPath(Me), Path.GetFullPath(Entry), StringComparison.OrdinalIgnoreCase);
-}
-
-if (IsEntry()) {
-// 無參數時只顯示用法，不建立或刪除任何文件。
-if (Args.Count == 0) {
-	// 沒有命令時不猜測用戶意圖，也不執行默認 build，避免意外修改 _Publish。
-	Echo(Config.UsageText);
-	return 2;
-}
-
-try {
-	// 命令分派保持薄；manifest 驗證和構建流程由下方函數完成。
-	if (Args[0] == Config.CheckCommand) {
-		// check 只執行 Typst query 和欄位驗證，不觸碰 _Publish。
-		// 這使 check 可以用於 CI 或編輯 manifest 時的快速反饋。
-		var CheckPath = RequireManifestPath(Args);
-		var CheckManifest = await ReadManifest(CheckPath, Ct);
-		// check 只讀源項目：入口文件是否存在、目錄結構是否自洽都在這裡驗證，不碰 _Publish。
-		ResolveUnits(Path.GetDirectoryName(CheckPath)!, CheckManifest);
-		await Echo($"valid: {CheckPath}", Ct);
-	} else if (Args[0] == Config.BuildCommand) {
-		// build 構建命令列指定的單一項目；-o 給輸出根（可選，默認 Publish）。
-		// Build 內部會先驗證配置，再覆寫該項目的同名構建產物。
-		var BuildOptions = ParseBuildOptions(Args);
-		await Build(BuildOptions.ManifestPath, BuildOptions.OutputRoot is null ? Publish : FullPath(BuildOptions.OutputRoot), Ct);
-	} else if (Args[0] == Config.BuildAllCommand) {
-		// _Publish 也可能包含複製的 _Manifest.typ，必須排除它們。
-		// Glob 遍歷整個腳本根目錄，因此每個項目都會被獨立構建。
-		foreach (var Entry in Glob(Root/$"**/{Config.ManifestFileName}")) {
-			if (!IsUnder(Entry, Publish)) {
-				await Build(Entry, Publish, Ct);
+		try {
+			// 命令分派保持薄；manifest 驗證和構建流程由下方函數完成。
+			if (Args[0] == Config.CheckCommand) {
+				// check 只執行 Typst query 和欄位驗證，不觸碰 _Publish。
+				// 這使 check 可以用於 CI 或編輯 manifest 時的快速反饋。
+				var CheckPath = RequireManifestPath(Args);
+				var CheckManifest = await ReadManifest(CheckPath, Ct);
+				// check 只讀源項目：入口文件是否存在、目錄結構是否自洽都在這裡驗證，不碰 _Publish。
+				ResolveUnits(Path.GetDirectoryName(CheckPath)!, CheckManifest);
+				await Echo($"valid: {CheckPath}", Ct);
+			} else if (Args[0] == Config.BuildCommand) {
+				// build 構建命令列指定的單一項目；-o 給輸出根（可選，默認 Publish）。
+				// Build 內部會先驗證配置，再覆寫該項目的同名構建產物。
+				var BuildOptions = ParseBuildOptions(Args);
+				await Build(BuildOptions.ManifestPath, BuildOptions.OutputRoot is null ? Publish : FullPath(BuildOptions.OutputRoot), Ct);
+			} else if (Args[0] == Config.BuildAllCommand) {
+				// _Publish 也可能包含複製的 _Manifest.typ，必須排除它們。
+				// Glob 遍歷整個腳本根目錄，因此每個項目都會被獨立構建。
+				foreach (var Entry in Glob(Root/$"**/{Config.ManifestFileName}")) {
+					if (!IsUnder(Entry, Publish)) {
+						await Build(Entry, Publish, Ct);
+					}
+				}
+			} else if (Args[0] == Config.ListCommand) {
+				// list 和 build-all 使用同一個 manifest 掃描範圍，但不產生輸出。
+				// list 仍然讀取並驗證 manifest，這樣列出的項目不會包含格式錯誤的配置。
+				foreach (var Entry in Glob(Root/$"**/{Config.ManifestFileName}")) {
+					if (IsUnder(Entry, Publish)) {
+						continue;
+					}
+					var Manifest = await ReadManifest(Entry, Ct);
+					await Echo($"{Manifest.Id}\t{Path.GetRelativePath(Root, Entry)}", Ct);
+				}
+			} else if (Args[0] == Config.ZhihuCommand) {
+				var Options = ParseZhihuOptions(Args);
+				await RewriteHtmlForZhihu(Options.HtmlPath, Options.OutputPath, Options.ImagesPath, Ct);
+			} else if (Args[0] == Config.CompileCommand) {
+				// compile 不讀 manifest、不碰 _Publish：單一文檔按 -o 擴展名直出單文件 .html 或 .md。
+				var Options = ParseCompileOptions(Args);
+				await CompileSingle(Options, Ct);
+			} else {
+				throw new Exception($"unknown command: {Args[0]}");
 			}
 		}
-	} else if (Args[0] == Config.ListCommand) {
-		// list 和 build-all 使用同一個 manifest 掃描範圍，但不產生輸出。
-		// list 仍然讀取並驗證 manifest，這樣列出的項目不會包含格式錯誤的配置。
-		foreach (var Entry in Glob(Root/$"**/{Config.ManifestFileName}")) {
-			if (IsUnder(Entry, Publish)) {
-				continue;
-			}
-			var Manifest = await ReadManifest(Entry, Ct);
-			await Echo($"{Manifest.Id}\t{Path.GetRelativePath(Root, Entry)}", Ct);
+		catch (Exception Error) {
+			// 統一以非零狀態返回，方便命令列或上層腳本判斷構建失敗。
+			await Write(Stderr, $"Mvn: {Error.Message}{Environment.NewLine}", Ct);
+			return 1;
 		}
-	} else if (Args[0] == Config.ZhihuCommand) {
-		var Options = ParseZhihuOptions(Args);
-		await RewriteHtmlForZhihu(Options.HtmlPath, Options.OutputPath, Options.ImagesPath, Ct);
-	} else if (Args[0] == Config.CompileCommand) {
-		// compile 不讀 manifest、不碰 _Publish：單一文檔按 -o 擴展名直出單文件 .html 或 .md。
-		var Options = ParseCompileOptions(Args);
-		await CompileSingle(Options, Ct);
-	} else {
-		throw new Exception($"unknown command: {Args[0]}");
+		return 0;
 	}
-}
-catch (Exception Error) {
-	// 統一以非零狀態返回，方便命令列或上層腳本判斷構建失敗。
-	await Write(Stderr, $"Mvn: {Error.Message}{Environment.NewLine}", Ct);
-	return 1;
-}
-} // 入口守衛結束
 
-ZhihuOptions ParseZhihuOptions(IList<string> Arguments) {
+public static ZhihuOptions ParseZhihuOptions(IList<string> Arguments) {
 	// zhihu 僅接受一個來源 HTML，所有選項都必須顯式給值，避免把 URL 清單或輸出檔誤當來源。
 	if (Arguments.Count != 6 || Arguments[2] != "-o" || Arguments[4] != "--images") {
-		throw new Exception("usage: dotnet script Mvn.csx zhihu <Main.html> -o <Main.zhihu.html> --images <ImgPath>");
+		throw new Exception("usage: dotnet run Scriptorium.cs zhihu <Main.html> -o <Main.zhihu.html> --images <ImgPath>");
 	}
 	var HtmlPath = Path.GetFullPath(Arguments[1]);
 	var OutputPath = Path.GetFullPath(Arguments[3]);
@@ -142,7 +141,7 @@ ZhihuOptions ParseZhihuOptions(IList<string> Arguments) {
 	return new ZhihuOptions(HtmlPath, OutputPath, ImagesPath);
 }
 
-async Task RewriteHtmlForZhihu(string HtmlPath, string OutputPath, string ImagesPath, CT Ct) {
+public static async Task RewriteHtmlForZhihu(string HtmlPath, string OutputPath, string ImagesPath, CT Ct) {
 	if (!File.Exists(HtmlPath)) {
 		throw new Exception($"zhihu source HTML does not exist: {HtmlPath}");
 	}
@@ -181,7 +180,7 @@ async Task RewriteHtmlForZhihu(string HtmlPath, string OutputPath, string Images
 	await Echo($"zhihu: rewrote {Images.Length} images and lifted {LiftedCodeBlocks} code blocks -> {OutputPath}", Ct);
 }
 
-int LiftCodeBlocksOutOfLists(AngleSharp.Dom.IElement Article) {
+public static int LiftCodeBlocksOutOfLists(AngleSharp.Dom.IElement Article) {
 	// 知乎不會把 li 或其他列表容器中的 pre 轉成原生代碼塊。
 	// 僅處理直接位於 article 的、且後代含 pre 的列表；普通列表保持原 HTML，
 	// 以保留巢狀工具清單與「簡言之」等不含代碼塊的語義和版式。
@@ -222,11 +221,11 @@ int LiftCodeBlocksOutOfLists(AngleSharp.Dom.IElement Article) {
 
 // ── compile：單一文檔直出，不經 manifest 與 _Publish ──
 
-CompileOptions ParseCompileOptions(IList<string> Arguments) {
+public static CompileOptions ParseCompileOptions(IList<string> Arguments) {
 	// 與 zhihu 同款的嚴格位置解析：輸入、-o、輸出按固定順序，之後只允許 --root 一個可選參數。
 	// --root 默認 "."，按調用時的工作目錄解析，語義與 typst CLI 的 --root 一致。
 	if (Arguments.Count is not (4 or 6)) {
-		throw new Exception($"usage: dotnet script Scriptorium.csx {Config.CompileCommand} <Doc{Config.TypstDocumentExtension}> -o <Out{Config.HtmlExtension}|Out{Config.MarkdownExtension}> [{Config.CompileRootOptionName} <Dir>]");
+		throw new Exception($"usage: dotnet run Scriptorium.cs {Config.CompileCommand} <Doc{Config.TypstDocumentExtension}> -o <Out{Config.HtmlExtension}|Out{Config.MarkdownExtension}> [{Config.CompileRootOptionName} <Dir>]");
 	}
 	if (Arguments[2] != "-o") {
 		throw new Exception("compile expects \"-o\" between the input document and the output path.");
@@ -263,7 +262,7 @@ CompileOptions ParseCompileOptions(IList<string> Arguments) {
 	return new CompileOptions(InputPath, OutputPath, RootPath, OutputExtension == Config.HtmlExtension);
 }
 
-async Task CompileSingle(CompileOptions Options, CT Ct) {
+public static async Task CompileSingle(CompileOptions Options, CT Ct) {
 	// 順序沿用 Build 的鐵律：先編 HTML（marker 是圖片發現的唯一來源），
 	// 再現場編譯 .gen 圖源、把全部 marker 圖片內嵌成 data URI，最後按擴展名分流輸出。
 	var InputDirectory = Path.GetDirectoryName(Options.InputPath)!;
@@ -298,7 +297,7 @@ async Task CompileSingle(CompileOptions Options, CT Ct) {
 	}
 }
 
-List<string> CompileSearchBases(string InputDirectory, string RootPath) {
+public static List<string> CompileSearchBases(string InputDirectory, string RootPath) {
 	// marker 與圖源的查找基準：從輸入檔目錄逐級上溯到 root（含）爲止，就近優先。
 	// manifest 管線的 marker 相對「項目目錄」；compile 沒有 manifest，
 	// 項目目錄可能是輸入檔所在目錄，也可能是任何一級祖先（V2 的語言目錄佈局）。
@@ -318,7 +317,7 @@ List<string> CompileSearchBases(string InputDirectory, string RootPath) {
 	}
 }
 
-async Task<int> EmbedCompileImages(AngleSharp.Dom.IDocument Document, List<string> SearchBases, string RootPath, CT Ct) {
+public static async Task<int> EmbedCompileImages(AngleSharp.Dom.IDocument Document, List<string> SearchBases, string RootPath, CT Ct) {
 	// 發現口與 Build 相同：只認 marker class；沒有 marker 的 img 不動
 	// （typst 原生 image() 的 HTML 導出自帶 data URI，本就無需處理）。
 	// 去處不同：Build 改相對路徑配外部文件，這裏就地換成 base64 data URI，成單文件。
@@ -348,7 +347,7 @@ async Task<int> EmbedCompileImages(AngleSharp.Dom.IDocument Document, List<strin
 	return Embedded;
 }
 
-async Task<string> BuildCompileImageDataUri(string AssetPath, List<string> SearchBases, string RootPath, CT Ct) {
+public static async Task<string> BuildCompileImageDataUri(string AssetPath, List<string> SearchBases, string RootPath, CT Ct) {
 	var FileName = Path.GetFileName(AssetPath);
 	var AssetStem = "";
 	foreach (var ImageFormat in Config.ImageFormats) {
@@ -375,7 +374,7 @@ async Task<string> BuildCompileImageDataUri(string AssetPath, List<string> Searc
 	return $"data:{ImageMime(Path.GetExtension(ExistingPath).ToLowerInvariant())};base64,{Convert.ToBase64String(ImageBytes)}";
 }
 
-string? FindCompileGeneratorSource(string AssetStem, List<string> SearchBases) {
+public static string? FindCompileGeneratorSource(string AssetStem, List<string> SearchBases) {
 	// 候選與 Build 的 FindGeneratorSource 同源：完整名、去項目後綴、首段。
 	// 沒有 manifest 提供項目名，「_目錄名」後綴對每個上溯基準目錄都試一遍
 	//（項目目錄可能是輸入檔的任何一級祖先，如 V2 的語言目錄佈局）。
@@ -399,7 +398,7 @@ string? FindCompileGeneratorSource(string AssetStem, List<string> SearchBases) {
 	return null;
 }
 
-string? FindCompileExistingAsset(string AssetPath, string AssetStem, List<string> SearchBases) {
+public static string? FindCompileExistingAsset(string AssetPath, string AssetStem, List<string> SearchBases) {
 	// 先按 marker 原路徑找（普通圖與已預生成的 .gen.png 都走這條），
 	// 再試 .gen.svg 兄弟文件（與 Build 的現成 SVG 後備同義）。
 	var Names = new List<string> { Path.GetFileName(AssetPath) };
@@ -419,7 +418,7 @@ string? FindCompileExistingAsset(string AssetPath, string AssetStem, List<string
 	return null;
 }
 
-async Task<byte[]> CompileImageBytes(string SourcePath, string RootPath, ImageOutput Format, CT Ct) {
+public static async Task<byte[]> CompileImageBytes(string SourcePath, string RootPath, ImageOutput Format, CT Ct) {
 	// 輸出先落臨時文件再讀回，避免 PNG 二進位走 stdout 的編碼不確定性。
 	var TempImage = Path.GetTempPath() / $"scriptorium-{Config.CompileCommand}-{Guid.NewGuid():N}.{Format.Format}";
 	try {
@@ -441,7 +440,7 @@ async Task<byte[]> CompileImageBytes(string SourcePath, string RootPath, ImageOu
 	}
 }
 
-string ImageMime(string Extension) {
+public static string ImageMime(string Extension) {
 	// 單文件內嵌只覆蓋常見位圖與 SVG；其他擴展在嵌入前就報錯，不猜 MIME。
 	return Extension switch {
 		".png" => "image/png",
@@ -453,7 +452,7 @@ string ImageMime(string Extension) {
 	};
 }
 
-void EmbedHtmlStyle(AngleSharp.Dom.IDocument Document, string StyleContent) {
+public static void EmbedHtmlStyle(AngleSharp.Dom.IDocument Document, string StyleContent) {
 	// 與 LinkHtmlStyle 同一個冪等標記，但載體從外部 link 換成內嵌 <style>：
 	// 單文件輸出必須自帶樣式，不能依賴旁邊的 _mvn.css。
 	var Head = Document.Head ?? throw new Exception("HTML head is missing from typst export.");
@@ -467,7 +466,7 @@ void EmbedHtmlStyle(AngleSharp.Dom.IDocument Document, string StyleContent) {
 	Head.AppendChild(Style);
 }
 
-string RequireManifestPath(IList<string> Arguments) {
+public static string RequireManifestPath(IList<string> Arguments) {
 	// 命令列路徑轉成絕對路徑；項目內相對路徑之後都以它的目錄為基準。
 	// 目前只有 check 和 build 接受 manifest 參數，build-all/list 使用自動掃描。
 	if (Arguments.Count < 2) {
@@ -477,9 +476,9 @@ string RequireManifestPath(IList<string> Arguments) {
 	return Path.GetFullPath(Arguments[1]);
 }
 
-record BuildOptions(string ManifestPath, string? OutputRoot);
+public record BuildOptions(string ManifestPath, string? OutputRoot);
 
-BuildOptions ParseBuildOptions(IList<string> Arguments) {
+public static BuildOptions ParseBuildOptions(IList<string> Arguments) {
 	// build <manifest> [-o <輸出根>]；-o 相對路徑按當前工作目錄解析。
 	if (Arguments.Count == 2) {
 		return new BuildOptions(Path.GetFullPath(Arguments[1]), null);
@@ -487,10 +486,10 @@ BuildOptions ParseBuildOptions(IList<string> Arguments) {
 	if (Arguments.Count == 4 && Arguments[2] == Config.BuildOutputOptionName) {
 		return new BuildOptions(Path.GetFullPath(Arguments[1]), Path.GetFullPath(Arguments[3]));
 	}
-	throw new Exception($"usage: dotnet script Scriptorium.csx {Config.BuildCommand} <Manifest{Config.TypstDocumentExtension}> [{Config.BuildOutputOptionName} <OutRoot>]");
+	throw new Exception($"usage: dotnet run Scriptorium.cs {Config.BuildCommand} <Manifest{Config.TypstDocumentExtension}> [{Config.BuildOutputOptionName} <OutRoot>]");
 }
 
-void AddTypstInputs(
+public static void AddTypstInputs(
 	List<string> Arguments,
 	string Target,
 	string? Lang = null,
@@ -511,7 +510,7 @@ void AddTypstInputs(
 	}
 }
 
-async Task Build(string ManifestPath, Pth OutRoot, CT Ct, bool Prepare = true) {
+public static async Task Build(string ManifestPath, Pth OutRoot, CT Ct, bool Prepare = true) {
 	// 先讀取並驗證 manifest，再覆寫構建產物，避免無效配置破壞既有發布結果。
 	// OutRoot 是本次輸出根；發布副本採「鏡像自包含」布局（見 PrepareRoot 註釋），
 	// 所有 Typst 編譯的 --root 統一指向 OutRoot，不再是腳本旁固定的 _Publish。
@@ -654,7 +653,7 @@ async Task Build(string ManifestPath, Pth OutRoot, CT Ct, bool Prepare = true) {
 	await Echo($"built {Manifest.Id} -> {Output}", Ct);
 }
 
-async Task PrepareRoot(Pth OutRoot, Pth AggregatorSource, CT Ct) {
+public static async Task PrepareRoot(Pth OutRoot, Pth AggregatorSource, CT Ct) {
 	// 輸出根的「鏡像自包含」準備，冪等可重入；並行批量構建時必須在任務展開前跑一次：
 	// + scriptorium 整棵複製到 <OutRoot>/tsinswreng-scriptorium/，
 	//   articles 聚合器寫的 ../tsinswreng-scriptorium 由此在副本裏解析成立；
@@ -693,7 +692,7 @@ async Task PrepareRoot(Pth OutRoot, Pth AggregatorSource, CT Ct) {
 	await Write(OutRoot/Config.CommonTypstFileName, $"#import \"{Config.ScriptoriumDirectoryName}/_.typ\": *{Environment.NewLine}", Ct);
 }
 
-async Task RewriteEntryImports(Pth Output, CT Ct) {
+public static async Task RewriteEntryImports(Pth Output, CT Ct) {
 	// 家族A：文章以多層 ../ 直連 scriptorium（源樹深度耦合接線，目前僅 alt-nav）。
 	// 鏡像布局裏該相對路徑落點出界，統一改寫爲 root 絕對路徑：
 	// 發布副本只有 CLI 編譯、root 恆爲 OutRoot，不存在源樹的 tinymist 雙 root 顧慮。
@@ -710,7 +709,7 @@ async Task RewriteEntryImports(Pth Output, CT Ct) {
 	}
 }
 
-List<ResolvedDoc> ResolveUnits(string Project, ManifestEnvelope Manifest) {
+public static List<ResolvedDoc> ResolveUnits(string Project, ManifestEnvelope Manifest) {
 	// V1 與 V2 的入口建模方式不同，但都歸一到同一份編譯清單：
 	// Name 決定產物名，Source 是發布副本內的相對 .typ 路徑，Lang 同時進 Typst 與發布索引。
 	return Manifest.V2 is not null
@@ -718,7 +717,7 @@ List<ResolvedDoc> ResolveUnits(string Project, ManifestEnvelope Manifest) {
 		: ResolveDocs(Project, Manifest.V1!);
 }
 
-List<ResolvedDoc> ResolveV2Units(string Project, ProjectManifestV2 Manifest) {
+public static List<ResolvedDoc> ResolveV2Units(string Project, ProjectManifestV2 Manifest) {
 	// V2 的單位是目錄：SrcDirs 是手工維護的源碼樹，GeneratedDirs 是由生成器整棵產生的樹。
 	// 這裡只驗證源項目一側；生成目錄的入口文件要等發布副本生成之後才存在。
 	if (Manifest.SrcDirs.Count == 0) {
@@ -781,14 +780,14 @@ List<ResolvedDoc> ResolveV2Units(string Project, ProjectManifestV2 Manifest) {
 	return Result;
 }
 
-ResolvedDoc ResolveV2Doc(string Directory, string Lang, DocEntryManifest Entry) {
+public static ResolvedDoc ResolveV2Doc(string Directory, string Lang, DocEntryManifest Entry) {
 	// File 相對於所屬目錄，允許子目錄；不允許絕對路徑與上穿。
 	var File = ValidateRelativeFile(Entry.File, Config.TypstDocumentExtension);
 	var Source = Directory.Length == 0 ? File : Directory + "/" + File;
 	return new ResolvedDoc(Source[..^Config.TypstDocumentExtension.Length], Source, Lang, CopyInputs(Entry.Inputs));
 }
 
-void RegisterDirectory(List<string> Existing, string Dir, string Project, bool AllowRoot) {
+public static void RegisterDirectory(List<string> Existing, string Dir, string Project, bool AllowRoot) {
 	// 兩條目錄不得相同，也不得互相包含：生成時整棵刪掉目標樹，包含關係會刪到源文件。
 	if (Dir.Length == 0 && !AllowRoot) {
 		throw new Exception("generated directory must not be the project root; declare a subdirectory instead");
@@ -805,7 +804,7 @@ void RegisterDirectory(List<string> Existing, string Dir, string Project, bool A
 	Existing.Add(Dir);
 }
 
-void RequireSourceFile(string Project, string Dir, string Doc) {
+public static void RequireSourceFile(string Project, string Dir, string Doc) {
 	// 源項目裡的入口文件必須真實存在；生成目錄的對應文件要到發布副本生成後才檢查。
 	var Relative = ValidateRelativeFile(Doc, Config.TypstDocumentExtension);
 	var Full = Dir.Length == 0 ? Project / Relative : Project / Dir / Relative;
@@ -814,7 +813,7 @@ void RequireSourceFile(string Project, string Dir, string Doc) {
 	}
 }
 
-string ValidateRelativeDirectory(string Value, string Field) {
+public static string ValidateRelativeDirectory(string Value, string Field) {
 	// 目錄路徑會進入發布副本，禁止絕對路徑與上穿；"." 與空字串都表示項目根。
 	if (string.IsNullOrWhiteSpace(Value) || Path.IsPathRooted(Value) || Value.Contains("..", StringComparison.Ordinal)) {
 		throw new Exception($"invalid relative directory path in {Field}: {Value}");
@@ -832,7 +831,7 @@ string ValidateRelativeDirectory(string Value, string Field) {
 	return Normalized;
 }
 
-List<ResolvedDoc> ResolveDocs(string Project, ProjectManifest Manifest) {
+public static List<ResolvedDoc> ResolveDocs(string Project, ProjectManifest Manifest) {
 	// 這裡只驗證 manifest 已列出的入口文件；其餘 .typ 文件不是文章入口。
 	// 返回的列表同時驅動 HTML、PDF 和 Markdown 三種輸出，故三者入口保持完全一致。
 	var Result = new List<ResolvedDoc>();
@@ -875,14 +874,14 @@ List<ResolvedDoc> ResolveDocs(string Project, ProjectManifest Manifest) {
 	return Result;
 }
 
-Dictionary<string, string> CopyInputs(IReadOnlyDictionary<string, string>? Inputs) {
+public static Dictionary<string, string> CopyInputs(IReadOnlyDictionary<string, string>? Inputs) {
 	// Inputs 可省略；複製後避免反序列化結果在繼承或編譯參數組裝期間被修改。
 	return Inputs is null
 		? new Dictionary<string, string>(StringComparer.Ordinal)
 		: new Dictionary<string, string>(Inputs, StringComparer.Ordinal);
 }
 
-Dictionary<string, string> MergeInputs(
+public static Dictionary<string, string> MergeInputs(
 	IReadOnlyDictionary<string, string> InheritedInputs,
 	IReadOnlyDictionary<string, string>? Inputs) {
 	// GeneratedDocs 先繼承 GeneratorOptions.From 的輸入，再由自身同名鍵覆蓋。
@@ -895,7 +894,7 @@ Dictionary<string, string> MergeInputs(
 	return Result;
 }
 
-async Task GenerateDocs(string Output, ProjectManifest Manifest, CT Ct) {
+public static async Task GenerateDocs(string Output, ProjectManifest Manifest, CT Ct) {
 	// 所有生成器都在發布副本上運行：源項目只讀，生成結果不會污染用戶手工維護的文件。
 	foreach (var Entry in Manifest.GeneratedDocs) {
 		// 目前先明確限制生成器名稱，新增生成器時必須在這裡增加對應的契約。
@@ -931,7 +930,7 @@ async Task GenerateDocs(string Output, ProjectManifest Manifest, CT Ct) {
 	}
 }
 
-string ConvertOpenCc(string Text, string Mode, string Target) {
+public static string ConvertOpenCc(string Text, string Mode, string Target) {
 	// 保留 manifest 的 t2s 語義，映射到 OpenCC 的通用繁體 -> 簡體詞庫。
 	// OpenCC 的轉換器以詞庫名稱選擇方向；這裡不啟動外部程序，也不依賴 pip。
 	// tw/cn 用於繁轉簡，cn/tw2 用於簡轉繁並保留詞語級轉換。
@@ -944,7 +943,7 @@ string ConvertOpenCc(string Text, string Mode, string Target) {
 	throw new Exception($"unsupported OpenCC mode '{Mode}' for {Target}; expected {Config.OpenCcTraditionalToSimplifiedMode} or {Config.OpenCcSimplifiedToTraditionalMode}");
 }
 
-async Task GenerateV2Dirs(Pth Output, ProjectManifestV2 Manifest, CT Ct) {
+public static async Task GenerateV2Dirs(Pth Output, ProjectManifestV2 Manifest, CT Ct) {
 	// 生成目錄整棵重建：先刪目標樹再複製來源樹，避免上一輪留下的舊文件混進發布結果。
 	// 轉換只作用在 Include 命中且未被 Exclude 排除的文件；Mvn 不判斷文件格式，命中即當文字轉。
 	foreach (var Dir in Manifest.GeneratedDirs) {
@@ -985,7 +984,7 @@ async Task GenerateV2Dirs(Pth Output, ProjectManifestV2 Manifest, CT Ct) {
 	}
 }
 
-bool GlobMatch(string Pattern, string Relative) {
+public static bool GlobMatch(string Pattern, string Relative) {
 	// 只支援 `**`、`*`、`?`：`*` 與 `?` 不跨 `/`，`**/` 匹配零層或多層目錄。
 	// 這是檔名比對用的 glob，不用於掃描 Typst 正文，故不放寬「C# 不正則掃描正文」那條邊界。
 	var Normalized = Pattern.Replace('\\', '/');
@@ -1016,7 +1015,7 @@ bool GlobMatch(string Pattern, string Relative) {
 	return Regex.IsMatch(Relative.Replace('\\', '/'), Builder.ToString());
 }
 
-async Task ConvertHtmlToMarkdown(string HtmlPath, string MarkdownPath, CT Ct) {
+public static async Task ConvertHtmlToMarkdown(string HtmlPath, string MarkdownPath, CT Ct) {
 	// Markdown 的輸入必須是已完成 HTML 圖片重寫的文件，不能直接讀 Typst 源文件。
 	var Html = await File.ReadAllTextAsync(HtmlPath, Ct);
 	var Context = BrowsingContext.New(Configuration.Default);
@@ -1025,7 +1024,7 @@ async Task ConvertHtmlToMarkdown(string HtmlPath, string MarkdownPath, CT Ct) {
 	await Write(MarkdownPath, ConvertArticleToMarkdown(Document, Html), Ct);
 }
 
-string ConvertArticleToMarkdown(AngleSharp.Dom.IDocument Document, string FallbackHtml) {
+public static string ConvertArticleToMarkdown(AngleSharp.Dom.IDocument Document, string FallbackHtml) {
 	// ReverseMarkdown 默認把 <pre> 轉成縮排純文字；開 GithubFlavored 才會輸出圍欄代碼塊。
 	// 它的語言標記認的是 class="language-x"，Typst 輸出的是 data-lang="x"，轉換前補上 class。
 	foreach (var Code in Document.QuerySelectorAll("pre code[data-lang]")) {
@@ -1047,7 +1046,7 @@ string ConvertArticleToMarkdown(AngleSharp.Dom.IDocument Document, string Fallba
 	return Converter.Convert(Article).TrimEnd() + Environment.NewLine;
 }
 
-List<HtmlImage> DiscoverHtmlImages(List<string> HtmlPaths, string Output, string ProjectId) {
+public static List<HtmlImage> DiscoverHtmlImages(List<string> HtmlPaths, string Output, string ProjectId) {
 	// 從 Typst 產生的 HTML 收集資產 marker。普通圖片只需驗證存在，.gen 圖片才需要找生成源。
 	// 這是圖片處理的唯一發現入口：HTML 沒有 marker 的圖片不會被 C# 自行猜測或補登記。
 	var Result = new Dictionary<string, HtmlImage>(StringComparer.Ordinal);
@@ -1095,7 +1094,7 @@ List<HtmlImage> DiscoverHtmlImages(List<string> HtmlPaths, string Output, string
 	return Result.Values.ToList();
 }
 
-string? FindGeneratorSource(string Output, string HtmlDirectory, string AssetStem, string ProjectId) {
+public static string? FindGeneratorSource(string Output, string HtmlDirectory, string AssetStem, string ProjectId) {
 	// 不解析 Typst 內容，只按資產文件名嘗試固定候選：完整名、去項目後綴名、首段名。
 	// 例如 Keyboard_AltNav.gen.svg 依次嘗試 Keyboard_AltNav.typ、Keyboard.typ 等候選。
 	var Candidates = new List<string> { AssetStem + Config.TypstDocumentExtension };
@@ -1122,7 +1121,7 @@ string? FindGeneratorSource(string Output, string HtmlDirectory, string AssetSte
 		: throw new Exception($"cannot infer generator source for HTML asset: {AssetStem}{Config.ImageGeneratedAssetSuffix}.{Config.ImageExistingVectorFormat}");
 }
 
-async Task RewriteHtmlImages(string HtmlPath, string Output, CT Ct) {
+public static async Task RewriteHtmlImages(string HtmlPath, string Output, CT Ct) {
 	// 將 class marker 解析為項目發布目錄下的文件，並計算相對於 HTML 的 src。
 	// 這一步不生成資產，只把 HTML 中的臨時協議轉成最終可搬運的文件引用。
 	var Html = await File.ReadAllTextAsync(HtmlPath, Ct);
@@ -1152,7 +1151,7 @@ async Task RewriteHtmlImages(string HtmlPath, string Output, CT Ct) {
 	await File.WriteAllTextAsync(HtmlPath, Document.ToHtml(), Ct);
 }
 
-async Task LinkHtmlStyle(string HtmlPath, string Output, CT Ct) {
+public static async Task LinkHtmlStyle(string HtmlPath, string Output, CT Ct) {
 	// 以 data-mvn-style 做冪等判斷，避免重跑腳本時重複加入 link。
 	// 這裡使用 AngleSharp 修改 DOM，而不是用字串拼接插入 <link>，避免破壞 HTML 結構。
 	var Html = await File.ReadAllTextAsync(HtmlPath, Ct);
@@ -1178,7 +1177,7 @@ async Task LinkHtmlStyle(string HtmlPath, string Output, CT Ct) {
 	await File.WriteAllTextAsync(HtmlPath, Document.ToHtml(), Ct);
 }
 
-async Task<ManifestEnvelope> ReadManifest(string ManifestPath, CT Ct) {
+public static async Task<ManifestEnvelope> ReadManifest(string ManifestPath, CT Ct) {
 	// manifest 本身也是 Typst，但只通過 Typst query 讀 metadata，不解析正文源碼。
 	// 這是刻意的格式邊界：Typst 負責求值 metadata，C# 只消費 query 返回的 JSON。
 	if (!File.Exists(ManifestPath) || Path.GetFileName(ManifestPath) != Config.ManifestFileName) {
@@ -1221,12 +1220,12 @@ async Task<ManifestEnvelope> ReadManifest(string ManifestPath, CT Ct) {
 	throw new Exception($"manifest metadata not found: {ManifestPath}");
 }
 
-T Deserialize<T>(JsonElement Value, string ManifestPath) {
+public static T Deserialize<T>(JsonElement Value, string ManifestPath) {
 	// manifest 是手寫檔案，反序列化失敗時必須能指回是哪一份。
 	return Value.Deserialize<T>(Json) ?? throw new Exception($"cannot read manifest: {ManifestPath}");
 }
 
-string ValidateRelativeFile(string Value, string Extension) {
+public static string ValidateRelativeFile(string Value, string Extension) {
 	// manifest 文件路徑會進入發布副本，禁止絕對路徑、上穿目錄和錯誤擴展名。
 	// 這個檢查同時覆蓋源入口、生成目標和 OpenCC 的 From 路徑。
 	if (string.IsNullOrWhiteSpace(Value) || Path.IsPathRooted(Value) || Value.Contains("..", StringComparison.Ordinal)) {
@@ -1240,13 +1239,15 @@ string ValidateRelativeFile(string Value, string Extension) {
 	return Normalized;
 }
 
-bool IsUnder(string Candidate, string Parent) {
+public static bool IsUnder(string Candidate, string Parent) {
 	// 發布路徑檢查，防止 HTML marker 把 src 指向發布目錄之外。
 	// 兩邊都補上目錄分隔符，避免 /publish/app2 被誤判為 /publish/app 的子路徑。
 	var CandidatePath = Path.GetFullPath(Candidate).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
 	var ParentPath = Path.GetFullPath(Parent).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
 	return CandidatePath.StartsWith(ParentPath, StringComparison.OrdinalIgnoreCase);
 }
+
+} // static class Scriptorium 結束
 
 // MvnConfig 是腳本級配置，不是項目 manifest；它描述工具如何構建，而不是項目有哪些文檔。
 // 可調整值集中在此處定義一次，流程函數只引用配置，不重複散落字面量。
@@ -1296,7 +1297,7 @@ sealed class MvnConfig {
 	// 知乎控制台取得的圖片地址目前都位於 pic*.zhimg.com；限制 host 可及早發現複製到非 URL 資料。
 	public string ZhihuImageHostSuffix { get; } = ".zhimg.com";
 	// 无参数时显示的命令行用法。
-	public string UsageText => $"Usage: dotnet script Scriptorium.csx <check|build|build-all|list|zhihu|compile> [Manifest{TypstDocumentExtension}] (build 可選 {BuildOutputOptionName} <OutRoot>)";
+	public string UsageText => $"Usage: dotnet run Scriptorium.cs <check|build|build-all|list|zhihu|compile> [Manifest{TypstDocumentExtension}] (build 可選 {BuildOutputOptionName} <OutRoot>)";
 	// manifest 中声明的 OpenCC 生成器名称。
 	public string OpenCcGeneratorName { get; } = "OpenCC";
 	// manifest 暴露的 OpenCC 转换模式名称。
