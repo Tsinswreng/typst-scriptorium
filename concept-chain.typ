@@ -1,4 +1,4 @@
-#import "Enum/Cfg.typ" as Cfg
+#import "Theme.typ" as Theme
 #import "Enum/Html.typ" as Html
 #import "tsinswreng-auto-heading.typ": *
 #import "Enum/Targets.typ" as Targets
@@ -175,7 +175,9 @@
 // class 名對應 Article.css 裏的 .tswg-scrptm-term（下面的默認值就是它）。
 // 注意 class 只管詞條那一頭：引用那一頭的 class 固定在 show ref 裏（.tswg-scrptm-term-ref），
 // 換了 class 就得自己把兩邊的 CSS 都備齊。
-#let RenderTerm(term) = {
+#let RenderTerm(term) = context {
+	// 主題在文檔作用域讀不到 _Show 的參數，故經 State 取當前解析結果。
+	let Cfg = Theme.State.get().Typst
 	// 兩靶共用同一段內容，故先造好再各自包裹。
 	let cont = H[#term.head][
 		#term.body

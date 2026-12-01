@@ -1,4 +1,5 @@
 #import "Enum/Cfg.typ" as Cfg
+#import "Theme.typ" as Theme
 // 列表層級標記數組（原生默認 •‣– 循環），供 _Show 的列表手動重造用。
 #let ListDepth = state("tswg-scrptm-list-depth", 0)
 #let ListMarkers = ([•], [‣], [–])
@@ -14,7 +15,9 @@
 // （CertWeekReport/W47-1.typ 首例觸發）。
 // list 與 enum 的差異（過濾目標、縮進量、標記）按 It.func() 分派；
 // 編號路徑只在 enum 鏈上攜帶，list 項內的嵌套 enum 從 1 重新編號（與舊行爲一致）。
-#let Render(It, Depth, Path: ()) = {
+#let Render(It, Depth, Path: ()) = context {
+	// 主題在文檔作用域讀不到 _Show 的參數，故經 State 取當前解析結果。
+	let Cfg = Theme.State.get().Typst
 	let IsEnum = It.func() == enum
 	let ItemKind = if IsEnum { enum.item } else { list.item }
 	let Indent = if IsEnum { Cfg.EnumIndent } else { Cfg.ListIndent }

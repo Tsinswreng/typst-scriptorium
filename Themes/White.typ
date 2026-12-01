@@ -1,0 +1,45 @@
+// 白色主題：白底黑字，適合列印與亮環境。
+//
+// PDF 那邊靠 Typst 值；HTML 那邊靠 Css 投影。代碼高亮另換 LightModern.tmTheme，
+// 否則深色 token 會在白底上糊成一片。
+#let Theme = (
+	Typst: (
+		ColorBack: rgb("#ffffff"),
+		ColorFore: rgb("#111111"),
+		RawTheme: "LightModern.tmTheme",
+		ColorStrong: rgb("#0055a4"),
+		ColorCodeBack: rgb("#f6f6f6"),
+		ColorInlineCodeBack: rgb("#ececec"),
+		ColorCodeBorder: rgb("#b8b8b8"),
+		ColorRefText: rgb("#006a8e"),
+		ColorQuoteBack: rgb("#f2f6f6"),
+		ColorQuoteBorder: rgb("#c0cccc"),
+		ColorQuoteLeftBorder: rgb("#4f9c9c"),
+		ColorVertBar: rgb("#007a7a"),
+		ColorHeadingNum: rgb("#333333"),
+		ColorListNum: rgb("#444444"),
+		FigureCaptionTextColor: luma(70),
+	),
+	Css: (
+		"--tswg-scrptm-bg": "#ffffff",
+		"--tswg-scrptm-fg": "#111111",
+		"--tswg-scrptm-strong": "#0055a4",
+		"--tswg-scrptm-link": "#006a8e",
+		"--tswg-scrptm-heading": "#1a1a1a",
+		"--tswg-scrptm-caption": "#4a4a4a",
+		"--tswg-scrptm-code-bg": "#f6f6f6",
+		"--tswg-scrptm-code-fg": "#1a1a1a",
+		"--tswg-scrptm-code-border": "#b8b8b8",
+		"--tswg-scrptm-inline-code-bg": "#ececec",
+		"--tswg-scrptm-inline-code-fg": "#1a1a1a",
+		"--tswg-scrptm-quote-bg": "#f2f6f6",
+		"--tswg-scrptm-quote-border": "#c0cccc",
+		"--tswg-scrptm-quote-left-border": "#4f9c9c",
+		"--tswg-scrptm-table-border": "#9a9a9a",
+		"--tswg-scrptm-list-num": "#333333",
+		"--tswg-scrptm-heading-num": "#333333",
+		"--tswg-scrptm-heading-bar": "#007a7a",
+		"--tswg-scrptm-code-lang": "#006a8e",
+		"--tswg-scrptm-term-border": "#4f9c9c",
+	),
+)

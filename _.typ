@@ -1,4 +1,5 @@
 #import "Enum/Cfg.typ" as Cfg
+#import "Theme.typ" as Theme
 #import "Enum/Html.typ" as Html
 #import "tsinswreng-auto-heading.typ": *
 #import "Enum/Targets.typ" as Targets
@@ -11,6 +12,20 @@
 #import "@preview/numbly:0.1.0": numbly
 #import "@preview/cmarker:0.1.10"
 #let Md = cmarker.render
+
+// 預置主題：每個主題是一個獨立的 .typ 入口（Themes/ 下），
+// 這裡只把它們匯總成一份可選的字典，讀取方用 `Themes.White` 這樣取。
+// 新增主題時在 Themes/ 加一個檔，再在此登記一行即可。
+#import "Themes/Black.typ" as _ThemeBlack
+#import "Themes/DarkGray.typ" as _ThemeDarkGray
+#import "Themes/White.typ" as _ThemeWhite
+#import "Themes/Beige.typ" as _ThemeBeige
+#let Themes = (
+	Black: _ThemeBlack.Theme,
+	DarkGray: _ThemeDarkGray.Theme,
+	White: _ThemeWhite.Theme,
+	Beige: _ThemeBeige.Theme,
+)
 #let MkImg = Img.MkImg
 #let MkImgGen = Img.MkImgGen
 
@@ -23,8 +38,11 @@
 // 2026-11-05 起首行縮進由 _Show 的 set par(first-line-indent) 全局承擔；
 // 若保留 h()，它會與全局縮進相加成 4em（實測：P 行 82.5pt、普通段 49.5pt、頁邊 16.5pt）。
 // 保留本函數只是為了讓舊文檔不必改寫。
+// 段距由主題決定，故要在 context 裏讀當前主題；content 與 C 依序拼接。
 #let P(C) = {
-	v(Cfg.CustomPSpacing)
+	context {
+		v(Theme.State.get().Typst.CustomPSpacing)
+	}
 	C
 }
 
@@ -99,13 +117,19 @@
 #let Todo(Title, Body) = {
 	text(red)[#U(Title)]
 	linebreak()
-	box(fill: rgb("#550000"))[#Body]
+	block(
+		fill: rgb("#550000"),
+		breakable: true
+	)[#Body]
 }
 
 #let Wip(Title, Body) = {
 	text(yellow)[#U(Title)]
 	linebreak()
-	box(fill: rgb("#555500"))[#Body]
+	block(
+		fill: rgb("#555500"),
+		breakable: true
+	)[#Body]
 }
 
 
@@ -136,17 +160,31 @@
 }
 
 
-//#let BaseStroke = 0.05em
-#let HtmlDocument(body) = [
-	#html.elem("article", attrs: (class: Html.ArticleClass))[#body]
+// HTML 靶的外殼：文章根節點帶主題變量（行內 style），內嵌一份落地樣式。
+// 行內變量讓片段搬到任何宿主都自帶主題；<style> 讓宿主沒有 Article.css 時
+// （tinymist 的 HTML 導出）也看得到顏色與字號。選擇器限定在文章類名下，不污染站殼。
+#let HtmlDocument(body, CssVars) = [
+	#html.elem("article", attrs: (class: Html.ArticleClass, style: CssVars))[
+		#html.elem("style")[#Theme.Sheet]
+		#body
+	]
 ]
 
 #let _Outline()={
 	
 }
 
-#let _Show(d) = {
+#let _Show(d, theme: none) = {
 	import "Internal.typ": *
+	// 主題解析：theme 爲 none 時就是默認黑色配置。
+	// 解析結果同時寫進 State，供文檔作用域的輔助函數（列表門面、列表重造、
+	// 詞條殼、AI 會話）用 context 讀取；不寫 State 它們只會拿到默認值。
+	let Resolved = Theme.Resolve(theme)
+	Theme.State.update(Resolved)
+	// 局部遮蔽模塊級 Cfg：以下所有 Cfg.X 都讀主題合併後的字典，
+	// 不必逐處改寫。Cfg 的鍵與 Cfg.typ 一一對應，見 Theme.DefaultTypst。
+	let Cfg = Resolved.Typst
+	let CssVars = Theme.CssText(Resolved.Css)
 	let PageHeight = if Target == Targets.Html {
 		auto
 	} else { //TODO 多傳入一個 「是否分頁」參數。
@@ -360,7 +398,7 @@
 		// 普通文本因此落到各條兜底規則：
 		// 塊級代碼（含無 lang 者）跟正文同白，
 		// 行內代碼白字加框（chip）。
-		set raw(theme: "DarkModern.tmTheme")
+		set raw(theme: Cfg.RawTheme)
 
 		show raw: set text(
 			font: ("Consolas", "Noto Serif SC"),
@@ -553,13 +591,12 @@
 		
 	}
 
-	let Out = if Target == Targets.Html {
-		HtmlDocument(Styled)
-	} else {
-		Styled
-	}
+	// HTML 靶按實際導出格式（target()）包文章外殼，而不是按項目自訂的 Target：
+	// tinymist 的 HTML 預覽不設 Target，也要看到主題變量與落地樣式。
 	context {
-		if target() == "html" { Out } else {
+		if target() == "html" {
+			HtmlDocument(Styled, CssVars)
+		} else {
 			// 底邊距要爲頁碼留出空間。頁碼被放在正文本區下沿、
 			// 再按 footer-descent 下沉，底邊距太薄會讓頁碼貼住紙邊。
 			set page(
@@ -572,7 +609,7 @@
 				// 實測 60% 落在紙底上方約 2–5mm；80% 起又貼紙邊，100% 會被推出頁面。
 				footer-descent: 60%,
 			)
-			Out
+			Styled
 		}
 	}
 }

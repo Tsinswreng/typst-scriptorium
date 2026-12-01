@@ -4,7 +4,7 @@
 // 「頂層列表」由容器把 body 的直接子項收進 list/enum；
 // 項裏再嵌的裸項（沒有再包一層容器）由 _Fill 遞歸補成子列表。
 
-#import "Enum/Cfg.typ" as Cfg
+#import "Theme.typ" as Theme
 #import "Internal.typ": ListDepth
 
 #let _IsItem(c) = type(c) == content and c.func() == list.item
@@ -94,6 +94,6 @@
 	if blocky { return list.item(p.at(0) + body) }
 	// 正文另起一行，縮進對齊子列表的標記列（層級由列表渲染器暴露）。
 	// 縮進要先 let 出來：直接寫 `context { ... } + body` 會把 body 一併吞進 context。
-	let indent = context { h(Cfg.ListIndent * (ListDepth.get() + 1)) }
+	let indent = context { h(Theme.State.get().Typst.ListIndent * (ListDepth.get() + 1)) }
 	list.item(p.at(0) + linebreak() + indent + body)
 }

@@ -11,9 +11,9 @@
 // #import "@local/tsinswreng-scriptorium:0.1.0": AiSesn
 // #import AiSesn: T, Sesn
 // 末行建議用具名導入而非 ``: *``：
-// 本文件頂層的 Cfg/Html/Targets/Target/Md 等內部綁定會隨星號導出，
+// 本文件頂層的 Theme/Html/Targets/Target/Md 等內部綁定會隨星號導出，
 // 與入口星號導入的 Target 等同名，具名導入只帶走 T/Sesn、零污染。
-#import "Enum/Cfg.typ" as Cfg
+#import "Theme.typ" as Theme
 #import "Enum/Html.typ" as Html
 #import "Enum/Targets.typ" as Targets
 #import "Target.typ": *
@@ -29,9 +29,8 @@
 #let TimeColor = luma(140)
 // 提問塊與回答之間的間距。
 #let QGap = 0.7em
-// 人類提問塊：左側豎線（比引用塊/詞條的 #008888 亮一階，以示區分）。
-#let QBarStroke = 2.5pt + Cfg.ColorRefText
-#let QInset = (left: 0.75em, rest: 0.2em)
+// 提問塊的左側豎線顏色由主題的 ColorRefText 決定，不再在此另立常量；
+// 原 QBarStroke / QInset 兩個旋鈕實測從未被引用，已刪。
 
 // ── md-only 判定的內部函數（不對外承諾）──
 // 空白判定：space、parbreak、linebreak、純空白文字、全空白子序列。
@@ -80,7 +79,8 @@
 ///
 /// - Body (content): 會話內容（通常爲若干個 #T）
 /// -> content
-#let Sesn(Body) = {
+#let Sesn(Body) = context {
+	let Cfg = Theme.State.get().Typst
 	HReset()
 	v(TurnAbove, weak: true)
 	if Target == Targets.Html {
@@ -99,7 +99,8 @@
 /// - Q (content): 用戶提問
 /// - A (content): AI 回答；僅含一個 md 代碼塊時自動以 Markdown 渲染
 /// -> content
-#let Round(time, question, answer) = {
+#let Round(time, question, answer) = context {
+	let Cfg = Theme.State.get().Typst
 	
 	H[#time][
 #{
