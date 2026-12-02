@@ -171,6 +171,14 @@
 // ── HTML 靶：變量與落地規則 ───────────────────────────────
 // 變量原樣寫進行內 style，故片段搬到哪裏都自帶主題；
 // 落地規則放 <style>，讓 tinymist 的 HTML 導出即使沒有 Article.css 也看得到顏色與字號。
+//
+// 落地規則的邊界：凡是結構上會與 Article.css 疊在同一塊盒子上的層（pre、code），
+// 只寫顏色與字號，不寫框、底、內距、間距。
+// HTML 靶的 DOM 是 div.tswg-scrptm-code-block > pre > code[data-lang]，
+// 框與內距由 Article.css 畫在外層 div 上；這裏若再給 pre 畫一次框，
+// 每塊代碼就會套兩個框（2026-12-01 晚的實際事故）。
+// 同理 chip 底色只給 :not(pre) > code，塊內代碼的底色歸 Article.css。
+// blockquote 不在此列：Article.css 在同一元素上用 .tswg-scrptm-quote 接住，套不成兩層。
 
 #let CssText(Css) = {
 	Css.pairs()
@@ -199,16 +207,11 @@
 	.#Html.ArticleClass h6 {
 		color: var(\-\-tswg-scrptm-heading);
 	}
-	.#Html.ArticleClass code {
+	.#Html.ArticleClass :not(pre) > code {
 		background: var(\-\-tswg-scrptm-inline-code-bg);
 		color: var(\-\-tswg-scrptm-inline-code-fg);
-		padding: 0.1em 0.3em;
 	}
 	.#Html.ArticleClass pre {
-		background: var(\-\-tswg-scrptm-code-bg);
-		color: var(\-\-tswg-scrptm-code-fg);
-		border: 1pt solid var(\-\-tswg-scrptm-code-border);
-		padding: 0.6em;
 		overflow-x: auto;
 	}
 	.#Html.ArticleClass blockquote {

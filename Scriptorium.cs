@@ -168,6 +168,9 @@ public static async Task RewriteHtmlForZhihu(string HtmlPath, string OutputPath,
 	var Article = Document.QuerySelector(Config.HtmlArticleSelector)
 		?? throw new Exception($"zhihu source HTML has no {Config.HtmlArticleSelector} element: {HtmlPath}");
 	var LiftedCodeBlocks = LiftCodeBlocksOutOfLists(Article);
+	// 表格單元格裏的塊級代碼要壓成行內：知乎的編輯器不接受 td 裏的 pre／div，
+	// 貼上時會把整行內容提出表格之外，於是表格裏看起來缺一塊、表外又出現一次。
+	var InlinedInTables = InlineCodeBlocksInTables(Article);
 	var Images = Article.QuerySelectorAll("img[src]");
 	if (Images.Length != ImageUrls.Count) {
 		throw new Exception($"zhihu image count mismatch: HTML has {Images.Length}, URL list has {ImageUrls.Count}.");
@@ -177,7 +180,30 @@ public static async Task RewriteHtmlForZhihu(string HtmlPath, string OutputPath,
 	}
 	Directory.CreateDirectory(Path.GetDirectoryName(OutputPath)!);
 	await File.WriteAllTextAsync(OutputPath, Document.ToHtml(), Ct);
-	await Echo($"zhihu: rewrote {Images.Length} images and lifted {LiftedCodeBlocks} code blocks -> {OutputPath}", Ct);
+	await Echo($"zhihu: rewrote {Images.Length} images, lifted {LiftedCodeBlocks} code blocks, inlined {InlinedInTables} in tables -> {OutputPath}", Ct);
+}
+
+public static int InlineCodeBlocksInTables(AngleSharp.Dom.IElement Article) {
+	// 單元格只能放行內內容：把 pre 換成 <code>，換行改成 <br>。
+	// 代碼塊的框、底色、語言標籤在知乎表格裏本來就保不住，保住文字與換行即可。
+	var Pres = Article.QuerySelectorAll("td pre, th pre").ToList();
+	var Count = 0;
+	foreach (var Pre in Pres) {
+		var Host = Pre.ParentElement;
+		var Replacement = Host is not null && Host.ClassList.Contains("tswg-scrptm-code-block") ? (AngleSharp.Dom.INode)Host : Pre;
+		var Owner = Article.Owner!;
+		var Code = Owner.CreateElement("code");
+		var Lines = Pre.TextContent.Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
+		for (var Index = 0; Index < Lines.Length; Index++) {
+			if (Index > 0) {
+				Code.AppendChild(Owner.CreateElement("br"));
+			}
+			Code.AppendChild(Owner.CreateTextNode(Lines[Index]));
+		}
+		Replacement.Parent!.ReplaceChild(Code, Replacement);
+		Count++;
+	}
+	return Count;
 }
 
 public static int LiftCodeBlocksOutOfLists(AngleSharp.Dom.IElement Article) {
@@ -1006,7 +1032,11 @@ public static async Task GenerateV2Dirs(Pth Output, ProjectManifestV2 Manifest, 
 			throw new Exception($"generated directory escapes or contains its source: {Dir.Path}");
 		}
 		if (Directory.Exists(TargetRoot)) {
-			Directory.Delete(TargetRoot, true);
+			// 只清內容、不刪生成目錄本身：Windows 上只要還有一個進程（索引服務、殺毒、
+			// 提權進程、殘留的掃描工具）把這個目錄當工作目錄或監視目標持有，
+			// Directory.Delete 就會報 being used by another process，
+			// 而且先刪子檔再失敗，等於每跑一次構建就把上次的產物清空一次。
+			ClearDirectoryTree(TargetRoot);
 		}
 		await Mkdir(TargetRoot, Ct);
 		await Cp(SourceRoot/"*", TargetRoot, new(Overwrite: true), Ct);
@@ -1024,6 +1054,22 @@ public static async Task GenerateV2Dirs(Pth Output, ProjectManifestV2 Manifest, 
 			Converted++;
 		}
 		await Echo($"generated {Target} <- {Source} ({Converted} files converted)", Ct);
+	}
+}
+
+public static void ClearDirectoryTree(string Root) {
+	// 刪掉 Root 底下的所有內容，Root 本身留著。
+	// 語義與 Directory.Delete(Root, true) + Mkdir(Root) 等價（不留舊檔），
+	// 但不需要刪除根目錄，故不會被「有人拿着根目錄句柄」卡住。
+	if (!Directory.Exists(Root)) {
+		return;
+	}
+	foreach (var FilePath in Directory.EnumerateFiles(Root)) {
+		System.IO.File.Delete(FilePath);
+	}
+	foreach (var Dir in Directory.EnumerateDirectories(Root)) {
+		ClearDirectoryTree(Dir);
+		Directory.Delete(Dir);
 	}
 }
 
