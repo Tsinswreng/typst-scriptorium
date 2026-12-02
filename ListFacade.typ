@@ -4,9 +4,6 @@
 // 「頂層列表」由容器把 body 的直接子項收進 list/enum；
 // 項裏再嵌的裸項（沒有再包一層容器）由 _Fill 遞歸補成子列表。
 
-#import "Theme.typ" as Theme
-#import "Internal.typ": ListDepth
-
 #let _IsItem(c) = type(c) == content and c.func() == list.item
 
 #let _Kids(c) = if c.has("children") { c.children } else { (c,) }
@@ -92,8 +89,8 @@
 		_IsItem(c) or f2 == list or f2 == enum or f2 == block or f2 == grid or f2 == table or f2 == figure or f2 == image
 	})(first)
 	if blocky { return list.item(p.at(0) + body) }
-	// 正文另起一行，縮進對齊子列表的標記列（層級由列表渲染器暴露）。
-	// 縮進要先 let 出來：直接寫 `context { ... } + body` 會把 body 一併吞進 context。
-	let indent = context { h(Theme.State.get().Typst.ListIndent * (ListDepth.get() + 1)) }
-	list.item(p.at(0) + linebreak() + indent + body)
+	// PDF 靶：正文另起一段，段首才能喫到「首行縮進」；續行仍頂格。
+	// HTML 靶維持軟換行，避免 HTML/Markdown 的段落結構改變。
+	let sep = context { if target() == "html" { linebreak() } else { parbreak() } }
+	list.item(p.at(0) + sep + body)
 }

@@ -18,6 +18,8 @@
 // show ref 的概念分支永不觸發；
 // 登記表按文檔隔離，一篇一張，不是跨文的全局表。
 #let ConceptNames = state("tsinswreng-concept-names", ())
+// 正文實際引用過的概念名（按需渲染詞表用）。
+#let TermUsed = state("tswg-scrptm-term-used", ())
 
 // ══ 概念鏈（收集側與渲染側分離） ══
 // 「頂部概念登記區 + 正文提及處引用」那套寫法的實現，共四件：
@@ -202,7 +204,7 @@
 // 契約（編譯查不出來、違者該術語的引用全斷，只能靠文檔約束）：
 // + Rec.title 必須以某種形式進文檔（標籤附在它身上）；
 // + Rec.name 不得拿去當標題（載體沒進排版，標籤無處附着）。
-#let RenderTerms(terms, fnRender: RenderTerm) = {
+#let RenderTerms(terms, fnRender: RenderTerm, onlyUsed: false) = {
 	if type(terms) != array {
 		panic("RenderTerms 的參數必須是 MkTerms 返回的記錄數組")
 	}
@@ -210,5 +212,21 @@
 	// show ref 讀 final()（見文件頭），單次批量寫入不影響其讀法。
 	ConceptNames.update(List => List + terms.map(Rec => Rec.name))
 	let Entry = if fnRender == none { RenderTerm } else { fnRender }
-	terms.map(Entry).join()
+	if onlyUsed {
+		context {
+			let Used = TermUsed.get()
+			let Kept = terms.filter(Rec => Rec.name in Used)
+			let Anchors = terms.filter(Rec => Rec.name not in Used)
+			{
+				set text(size: 0pt)
+				// 錨點不需要任何標題樣式；繞開 _Show 的 heading 規則，否則每條錨點都要走一遍。
+				show heading: it => it
+				show heading.where(level: 6): set block(above: 0pt, below: 0pt)
+				Anchors.map(Rec => heading(level: 6, outlined: false, numbering: none)[#Rec.head]).join()
+			}
+			Kept.map(Entry).join()
+		}
+	} else {
+		terms.map(Entry).join()
+	}
 }

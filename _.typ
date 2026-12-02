@@ -324,6 +324,11 @@
 					]
 				]
 			} else if it.target != none and str(it.target) in ConceptNames.final() {
+				// 記下正文引用過的概念，供 RenderTerms(onlyUsed: true) 按需渲染。
+				TermUsed.update(List => {
+					let N = str(it.target)
+					if N in List { List } else { List + (N,) }
+				})
 				// 概念鏈的引用：顯示概念名（標籤名即概念名，由 RenderTerms 登記）。
 				// 這一支必須排在最後那個 else 之前：詞條標籤附着在普通內容
 				// （block／div）上，一旦落到 else 就會去渲染 `it`，
