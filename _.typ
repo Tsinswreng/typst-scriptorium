@@ -132,6 +132,9 @@
 	)[#Body]
 }
 
+#let Ok(Title, Body) = {
+	Body
+}
 
 
 #let _Document(
