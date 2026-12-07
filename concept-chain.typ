@@ -18,6 +18,12 @@
 // show ref 的概念分支永不觸發；
 // 登記表按文檔隔離，一篇一張，不是跨文的全局表。
 #let ConceptNames = state("tsinswreng-concept-names", ())
+// 詞表收錄範圍：all=全量；direct=正文直接引用；closure=沿釋義引用遞歸（傳遞閉包）。
+#let TermScope = (
+	All: "all",
+	Direct: "direct",
+	Closure: "closure",
+)
 // 正文實際引用過的概念名（按需渲染詞表用）。
 #let TermUsed = state("tswg-scrptm-term-used", ())
 
@@ -204,29 +210,84 @@
 // 契約（編譯查不出來、違者該術語的引用全斷，只能靠文檔約束）：
 // + Rec.title 必須以某種形式進文檔（標籤附在它身上）；
 // + Rec.name 不得拿去當標題（載體沒進排版，標籤無處附着）。
-#let RenderTerms(terms, fnRender: RenderTerm, onlyUsed: false) = {
+// 遞歸收集一段內容裏的 ref 目標（詞條釋義的引用圖用）。
+#let _RefTargets(Item) = {
+	if Item == none { return () }
+	let T = type(Item)
+	if T == array {
+		let Acc = ()
+		for X in Item { Acc += _RefTargets(X) }
+		return Acc
+	}
+	if T == dictionary {
+		let Acc = ()
+		for (_, V) in Item { Acc += _RefTargets(V) }
+		return Acc
+	}
+	if T != content { return () }
+	if Item.func() == ref {
+		if Item.target != none { return (str(Item.target),) }
+		return ()
+	}
+	let Acc = ()
+	if Item.has("children") {
+		for Ch in Item.children { Acc += _RefTargets(Ch) }
+	} else {
+		for Field in ("body", "child") {
+			if Item.has(Field) { Acc += _RefTargets(Item.at(Field)) }
+		}
+	}
+	Acc
+}
+
+#let RenderTerms(terms, fnRender: RenderTerm, scope: TermScope.Closure) = {
 	if type(terms) != array {
 		panic("RenderTerms 的參數必須是 MkTerms 返回的記錄數組")
+	}
+	if scope not in (TermScope.All, TermScope.Direct, TermScope.Closure) {
+		panic("RenderTerms 的 scope 只能是 all／direct／closure，收到：" + str(scope))
 	}
 	// 一次性登記全量概念名（舊實現逐條各更新一次 state，語義等價、寫入收斂）。
 	// show ref 讀 final()（見文件頭），單次批量寫入不影響其讀法。
 	ConceptNames.update(List => List + terms.map(Rec => Rec.name))
 	let Entry = if fnRender == none { RenderTerm } else { fnRender }
-	if onlyUsed {
+	if scope == TermScope.All {
+		terms.map(Entry).join()
+	} else {
 		context {
-			let Used = TermUsed.get()
-			let Kept = terms.filter(Rec => Rec.name in Used)
-			let Anchors = terms.filter(Rec => Rec.name not in Used)
-			{
-				set text(size: 0pt)
-				// 錨點不需要任何標題樣式；繞開 _Show 的 heading 規則，否則每條錨點都要走一遍。
-				show heading: it => it
-				show heading.where(level: 6): set block(above: 0pt, below: 0pt)
-				Anchors.map(Rec => heading(level: 6, outlined: false, numbering: none)[#Rec.head]).join()
+		let Known = terms.map(Rec => Rec.name)
+		let Direct = TermUsed.get().filter(Name => Name in Known)
+		let Used = if scope == TermScope.Direct {
+			Direct
+		} else {
+			// 沿「詞條釋義引用了誰」的邊做 BFS，取正文引用的傳遞閉包。
+			let Seen = ()
+			let Queue = Direct
+			while Queue.len() > 0 {
+				let Name = Queue.first()
+				Queue = Queue.slice(1)
+				if Name not in Seen {
+					Seen.push(Name)
+					let Rec = terms.find(R => R.name == Name)
+					if Rec != none {
+						for Target in _RefTargets(Rec.body) {
+							if Target in Known and Target not in Seen { Queue.push(Target) }
+						}
+					}
+				}
 			}
+			Seen
+		}
+		let Kept = terms.filter(Rec => Rec.name in Used)
+		let Anchors = terms.filter(Rec => Rec.name not in Used)
+		{
+			set text(size: 0pt)
+			// 錨點不需要任何標題樣式；繞開 _Show 的 heading 規則，否則每條錨點都要走一遍。
+			show heading: it => it
+			show heading.where(level: 6): set block(above: 0pt, below: 0pt)
+			Anchors.map(Rec => heading(level: 6, outlined: false, numbering: none)[#Rec.head]).join()
+		}
 			Kept.map(Entry).join()
 		}
-	} else {
-		terms.map(Entry).join()
 	}
 }

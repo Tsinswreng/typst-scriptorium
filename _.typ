@@ -327,7 +327,7 @@
 					]
 				]
 			} else if it.target != none and str(it.target) in ConceptNames.final() {
-				// 記下正文引用過的概念，供 RenderTerms(onlyUsed: true) 按需渲染。
+				// 記下正文引用過的概念，供 RenderTerms 的 scope 按需渲染。
 				TermUsed.update(List => {
 					let N = str(it.target)
 					if N in List { List } else { List + (N,) }
