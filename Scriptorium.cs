@@ -309,9 +309,11 @@ public static async Task CompileSingle(CompileOptions Options, CT Ct) {
 		var Embedded = await EmbedCompileImages(Document, SearchBases, Options.RootPath, Ct);
 		Directory.CreateDirectory(Path.GetDirectoryName(Options.OutputPath)!);
 		if (Options.IsHtml) {
-			// 單文件 HTML 不留外部 CSS：Article.css 內嵌成 <style>，冪等標記與 LinkHtmlStyle 同源。
+			// 單文件 HTML 不留外部 CSS：外殼與文章內容兩份樣式都內嵌成同一個 <style>，
+			// 冪等標記與 LinkHtmlStyle 同源。
+			var ShellStyleContent = await File.ReadAllTextAsync(Root/Config.HtmlShellStyleSourceFileName, Ct);
 			var StyleContent = await File.ReadAllTextAsync(Root/Config.HtmlStyleSourceFileName, Ct);
-			EmbedHtmlStyle(Document, StyleContent);
+			EmbedHtmlStyle(Document, $"{ShellStyleContent}\n{StyleContent}");
 			CenterFigureImages(Document);
 			await File.WriteAllTextAsync(Options.OutputPath, Document.ToHtml(), Ct);
 		} else {
@@ -691,14 +693,18 @@ public static async Task Build(string ManifestPath, Pth OutRoot, CT Ct, bool Pre
 			Ct);
 	}
 
-	// 每個項目目錄只寫一份 CSS；同目錄下的 HTML 以固定檔名引用。
+	// 每個項目目錄只寫一份內容 CSS 與一份獨立頁外殼 CSS；同目錄下的 HTML 以固定檔名引用。
+	// 文章內容樣式是網站匯入器取用的唯一來源；外殼只給獨立 HTML 用。
 	// 樣式從外部檔讀入；源檔缺失時直接失敗，避免發布出無樣式的 HTML。
 	var StyleContent = await File.ReadAllTextAsync(Root/Config.HtmlStyleSourceFileName, Ct);
 	await File.WriteAllTextAsync(Output/Config.HtmlStyleFileName, StyleContent, Ct);
+	var ShellStyleContent = await File.ReadAllTextAsync(Root/Config.HtmlShellStyleSourceFileName, Ct);
+	await File.WriteAllTextAsync(Output/Config.HtmlShellStyleFileName, ShellStyleContent, Ct);
 	// CSS 僅供 HTML 引用；Markdown 不應包含發布頁樣式。
 	foreach (var HtmlPath in HtmlPaths) {
 		// 樣式只屬於瀏覽器 HTML；Markdown 保持純內容，方便被其他工具再次處理。
-		await LinkHtmlStyle(HtmlPath, Output, Ct);
+		await LinkHtmlStyle(HtmlPath, Output, Ct, Config.HtmlStyleFileName);
+		await LinkHtmlStyle(HtmlPath, Output, Ct, Config.HtmlShellStyleFileName);
 	}
 
 	// 只保存項目和文檔索引，不把資產/輸出清單重新塞回 manifest。
@@ -1240,24 +1246,24 @@ public static async Task RewriteHtmlImages(string HtmlPath, string Output, CT Ct
 	await File.WriteAllTextAsync(HtmlPath, Document.ToHtml(), Ct);
 }
 
-public static async Task LinkHtmlStyle(string HtmlPath, string Output, CT Ct) {
+public static async Task LinkHtmlStyle(string HtmlPath, string Output, CT Ct, string StyleFileName) {
 	// 以 data-mvn-style 做冪等判斷，避免重跑腳本時重複加入 link。
 	// 這裡使用 AngleSharp 修改 DOM，而不是用字串拼接插入 <link>，避免破壞 HTML 結構。
 	var Html = await File.ReadAllTextAsync(HtmlPath, Ct);
 	var Context = BrowsingContext.New(Configuration.Default);
 	var Document = await Context.OpenAsync(Requester => Requester.Content(Html), Ct);
 	var Head = Document.Head ?? throw new Exception($"HTML head is missing: {HtmlPath}");
-	var StyleMarkerSelector = $"[{Config.HtmlStyleMarkerAttribute}='{Config.HtmlStyleMarkerValue}']";
+	var StyleMarkerSelector = $"[{Config.HtmlStyleMarkerAttribute}='{StyleFileName}']";
 	foreach (var InlineStyle in Head.QuerySelectorAll($"style{StyleMarkerSelector}")) {
 		// 刪除舊版構建器留下的內嵌樣式；其他來源的 style 不受影響。
 		InlineStyle.Remove();
 	}
 	var Link = Head.QuerySelector($"link{StyleMarkerSelector}") ?? Document.CreateElement("link");
 	// data-mvn-style 同時是冪等標識和樣式來源標識，方便檢查發布文件。
-	Link.SetAttribute(Config.HtmlStyleMarkerAttribute, Config.HtmlStyleMarkerValue);
+	Link.SetAttribute(Config.HtmlStyleMarkerAttribute, StyleFileName);
 	Link.SetAttribute("rel", "stylesheet");
 	// CSS 只在項目發布目錄寫一份；V2 的 HTML 在語言目錄下，故 href 要用相對路徑指回那一份。
-	var StylePath = Path.GetFullPath(Output / Config.HtmlStyleFileName);
+	var StylePath = Path.GetFullPath(Output / StyleFileName);
 	var StyleRelative = Path.GetRelativePath(Path.GetDirectoryName(HtmlPath)!, StylePath).Replace(Path.DirectorySeparatorChar, '/');
 	Link.SetAttribute("href", StyleRelative);
 	if (Link.Parent is null) {
@@ -1437,9 +1443,11 @@ sealed class MvnConfig {
 	public string HtmlFigureImageInlineStyle { get; } = "max-width: 100%; height: auto; margin-left: auto; margin-right: auto";
 	// Markdown 转换时保留的正文容器选择器。
 	public string HtmlArticleSelector { get; } = "article";
-	// 共用 CSS 檔名；同一項目的 HTML 與它位於同一發布目錄。
+	// 共用文章內容 CSS 檔名；同一項目的 HTML 與它位於同一發布目錄。
 	public string HtmlStyleFileName { get; } = "_mvn.css";
-	// HTML 連結樣式使用的冪等標記屬性和值。
+	// 獨立 HTML 專用的頁面外殼 CSS 檔名。
+	public string HtmlShellStyleFileName { get; } = "_mvn-shell.css";
+	// HTML 連結樣式使用的冪等標記屬性；值用各自的 CSS 檔名。
 	public string HtmlStyleMarkerAttribute { get; } = "data-mvn-style";
 	public string HtmlStyleMarkerValue => HtmlStyleFileName;
 	// 发布文件的格式和扩展名。
@@ -1453,9 +1461,11 @@ sealed class MvnConfig {
 		PropertyNameCaseInsensitive = true,
 		WriteIndented = true,
 	};
-	// 每個項目共用的 HTML 基礎樣式。
+	// 每個項目共用的 HTML 文章內容樣式。
 	// 樣式源檔放在 Typst 這邊的目錄：值要與 _Common.typ 的 PDF 靶對應，寫在 C# 字串裏看不出這層關係。
 	public string HtmlStyleSourceFileName { get; } = "Article.css";
+	// 獨立 HTML 發布頁的外殼樣式源檔；網站不會載入。
+	public string HtmlShellStyleSourceFileName { get; } = "ArticleShell.css";
 }
 
 // Ppi 為 null 表示該格式不需要 --ppi；格式和分辨率在 Config.ImageFormats 中各配置一次。

@@ -1,0 +1,18 @@
+/* 獨立 HTML 發布頁的外殼樣式。只給 Mvn 發布的完整 HTML 用，寫成 _mvn-shell.css；
+   網站不會載入這份，文章內容與主題都在 Article.css / 主題變數裏。 */
+
+html, body {
+	margin: 0;
+	background: #000; /* ColorBack */
+	color: #fff; /* ColorFore */
+	color-scheme: dark;
+}
+
+body {
+	box-sizing: border-box;
+	min-height: 100vh;
+	padding: calc(1 * var(--tswg-scrptm-em)); /* set page(margin: 1em) */
+	font-family: "Noto Serif SC", "Times New Roman", serif;
+	font-size: var(--tswg-scrptm-em);
+	line-height: var(--tswg-scrptm-line-height);
+}
