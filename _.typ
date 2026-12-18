@@ -127,7 +127,7 @@
 	text(yellow)[#U(Title)]
 	linebreak()
 	block(
-		fill: rgb("#555500"),
+		fill: rgb("#005500"),
 		breakable: true
 	)[#Body]
 }
