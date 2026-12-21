@@ -46,6 +46,8 @@
 	C
 }
 
+#let Qb = quote.with(block:true)
+
 // 不縮進的段落。用法與「改造前直接寫」相同：首行頂格。
 // PDF 靶：顯式造一個 first-line-indent: 0pt 的段落，只作用這一段。
 // HTML 靶：導出 <p class="tswg-scrptm-no-indent">，由 Article.css 的 text-indent: 0 壓回。
