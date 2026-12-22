@@ -117,20 +117,23 @@
 
 
 #let Todo(Title, Body) = {
-	text(red)[#U(Title)]
-	linebreak()
-	block(
-		fill: rgb("#550000"),
-		breakable: true
+	if Title != []{
+		text(red)[#U(Title)]
+		linebreak()
+	}
+	highlight(
+		fill: rgb("#550000")
 	)[#Body]
 }
 
 #let Wip(Title, Body) = {
-	text(yellow)[#U(Title)]
-	linebreak()
-	block(
+	if Title != []{
+		text(yellow)[#U(Title)]
+		linebreak()
+	}
+	
+	highlight(
 		fill: rgb("#005500"),
-		breakable: true
 	)[#Body]
 }
 
