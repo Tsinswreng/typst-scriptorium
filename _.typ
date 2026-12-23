@@ -160,6 +160,11 @@
 	Replacement
 }
 
+#let LinkShowsDest(dest, body) = {
+	link(dest, body)
+	link(dest)[#dest]
+}
+
 
 #let _Document(
 	path,
