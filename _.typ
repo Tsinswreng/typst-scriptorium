@@ -141,6 +141,25 @@
 	Body
 }
 
+//編輯對照批註: Title同Todo樣式, Match紅色高亮, Replacement綠色高亮
+#let Edit(Title, Match, Replacement) = {
+	if Title != []{
+		text(red)[#U(Title)]
+		linebreak()
+	}
+	highlight(
+		fill: rgb("#550000")
+	)[#Match]
+	[ → ]
+	highlight(
+		fill: rgb("#005500")
+	)[#Replacement]
+}
+
+#let EditOk(Title, Match, Replacement) = {
+	Replacement
+}
+
 
 #let _Document(
 	path,
