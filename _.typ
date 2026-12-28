@@ -133,7 +133,7 @@
 	}
 	
 	highlight(
-		fill: rgb("#005500"),
+		fill: rgb("#000066"),
 	)[#Body]
 }
 
