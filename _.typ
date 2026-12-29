@@ -116,14 +116,23 @@
 
 
 
+// 高亮色的「就近原則」。
+// Typst 的 highlight 嵌套時外層會蓋住內層（typst/typst#5766），
+// 故 Todo／Wip／Edit 不各自 highlight，改把當前 fill 壓進 state 棧；
+// 實際的 highlight 由 _Show 的 show text 規則對每段文字只套一層。
+#let HlStack = state("tswg-scrptm-hl-stack", ())
+#let Hl(Fill, Body) = {
+	HlStack.update(S => S + (Fill,))
+	Body
+	HlStack.update(S => S.slice(0, calc.max(S.len() - 1, 0)))
+}
+
 #let Todo(Title, Body) = {
 	if Title != []{
 		text(red)[#U(Title)]
 		linebreak()
 	}
-	highlight(
-		fill: rgb("#550000")
-	)[#Body]
+	Hl(rgb("#550000"), Body)
 }
 
 #let Wip(Title, Body) = {
@@ -132,9 +141,7 @@
 		linebreak()
 	}
 	
-	highlight(
-		fill: rgb("#000066"),
-	)[#Body]
+	Hl(rgb("#000066"), Body)
 }
 
 #let Ok(Title, Body) = {
@@ -147,13 +154,9 @@
 		text(red)[#U(Title)]
 		linebreak()
 	}
-	highlight(
-		fill: rgb("#550000")
-	)[#Match]
+	Hl(rgb("#550000"), Match)
 	[ → ]
-	highlight(
-		fill: rgb("#005500")
-	)[#Replacement]
+	Hl(rgb("#005500"), Replacement)
 }
 
 #let EditOk(Title, Match, Replacement) = {
@@ -621,6 +624,17 @@
 			width: 100%,
 			it.body,
 		)
+		}
+
+		// 高亮色的就近原則：Hl() 已把當前顏色壓進 HlStack，
+		// 這裡只在每段文字上套一層 highlight，避開 Typst 嵌套時外層蓋內層的 bug。
+		show text: it => context {
+			let Stack = HlStack.get()
+			if Stack.len() > 0 {
+				highlight(fill: Stack.last())[#it]
+			} else {
+				it
+			}
 		}
 
 		d//end
