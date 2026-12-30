@@ -119,11 +119,24 @@
 // 高亮色的「就近原則」。
 // Typst 的 highlight 嵌套時外層會蓋住內層（typst/typst#5766），
 // 故 Todo／Wip／Edit 不各自 highlight，改把當前 fill 壓進 state 棧；
-// 實際的 highlight 由 _Show 的 show text 規則對每段文字只套一層。
+// 實際的 highlight 由 Hl() 內的局部 show text 規則對每段文字套上棧頂色。
+// 規則只收在 Hl 作用域內、不能放文檔級：文檔級規則會命中標題編號文字，
+// 而標題編號會被 typst 放進測量模式重排（hanging-indent: auto），
+// 測量中的 state 讀取會讓收斂失敗（document did not converge）。
 #let HlStack = state("tswg-scrptm-hl-stack", ())
 #let Hl(Fill, Body) = {
 	HlStack.update(S => S + (Fill,))
-	Body
+	{
+		show text: it => context {
+			let Stack = HlStack.get()
+			if Stack.len() > 0 {
+				highlight(fill: Stack.last())[#it]
+			} else {
+				it
+			}
+		}
+		Body
+	}
 	HlStack.update(S => S.slice(0, calc.max(S.len() - 1, 0)))
 }
 
@@ -624,17 +637,6 @@
 			width: 100%,
 			it.body,
 		)
-		}
-
-		// 高亮色的就近原則：Hl() 已把當前顏色壓進 HlStack，
-		// 這裡只在每段文字上套一層 highlight，避開 Typst 嵌套時外層蓋內層的 bug。
-		show text: it => context {
-			let Stack = HlStack.get()
-			if Stack.len() > 0 {
-				highlight(fill: Stack.last())[#it]
-			} else {
-				it
-			}
 		}
 
 		d//end
