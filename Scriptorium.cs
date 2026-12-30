@@ -23,7 +23,7 @@
 
 // CsSh 負責命令列、檔案複製、目錄操作和 glob；AngleSharp 只負責解析已生成的 HTML。
 // 這個邊界很重要：C# 不解析 Typst 正文，也不使用正則表達式掃描 ImgGen(...)。
-#:package Tsinswreng.CsSh@0.3.0-alpha
+#:package Tsinswreng.CsSh@0.4.0-alpha.2
 #:package AngleSharp@1.7.0
 #:package ReverseMarkdown@5.0.0
 #:package OpenCC@0.1.0
@@ -121,11 +121,16 @@ static class Scriptorium {
 		}
 		catch (Exception Error) {
 			// 統一以非零狀態返回，方便命令列或上層腳本判斷構建失敗。
-			await Write(Stderr, $"Mvn: {Error.Message}{Environment.NewLine}", Ct);
+			await WriteError($"Mvn: {Error.Message}{Environment.NewLine}", Ct);
 			return 1;
 		}
 		return 0;
 	}
+
+public static async Task WriteError(string Text, CT Ct) {
+	await using Content Message = Text;
+	await Message.CopyTo(Stderr, Ct);
+}
 
 public static ZhihuOptions ParseZhihuOptions(IList<string> Arguments) {
 	// zhihu 僅接受一個來源 HTML，所有選項都必須顯式給值，避免把 URL 清單或輸出檔誤當來源。
@@ -295,14 +300,14 @@ public static async Task CompileSingle(CompileOptions Options, CT Ct) {
 	var SearchBases = CompileSearchBases(InputDirectory, Options.RootPath);
 	var TempHtml = Path.GetTempPath() / $"scriptorium-{Config.CompileCommand}-{Guid.NewGuid():N}{Config.HtmlExtension}";
 	try {
-		var CompileArgs = new List<string> {
+		List<string> CompileArgs = [
 			"compile", "--root", Options.RootPath, "--format", Config.HtmlFormat,
 			"--features", Config.HtmlFeature,
-		};
+		];
 		AddTypstInputs(CompileArgs, Config.HtmlTarget);
 		CompileArgs.Add(Options.InputPath);
 		CompileArgs.Add(TempHtml);
-		await Exe(Typst, CompileArgs, Ct);
+		await Cmd(Typst, CompileArgs).Run(Ct);
 		var Html = await File.ReadAllTextAsync(TempHtml, Ct);
 		var Context = BrowsingContext.New(Configuration.Default);
 		var Document = await Context.OpenAsync(Requester => Requester.Content(Html), Ct);
@@ -330,7 +335,7 @@ public static List<string> CompileSearchBases(string InputDirectory, string Root
 	// marker 與圖源的查找基準：從輸入檔目錄逐級上溯到 root（含）爲止，就近優先。
 	// manifest 管線的 marker 相對「項目目錄」；compile 沒有 manifest，
 	// 項目目錄可能是輸入檔所在目錄，也可能是任何一級祖先（V2 的語言目錄佈局）。
-	var Bases = new List<string>();
+	List<string> Bases = [];
 	var Current = InputDirectory;
 	while (true) {
 		Bases.Add(Current);
@@ -407,7 +412,7 @@ public static string? FindCompileGeneratorSource(string AssetStem, List<string> 
 	// 候選與 Build 的 FindGeneratorSource 同源：完整名、去項目後綴、首段。
 	// 沒有 manifest 提供項目名，「_目錄名」後綴對每個上溯基準目錄都試一遍
 	//（項目目錄可能是輸入檔的任何一級祖先，如 V2 的語言目錄佈局）。
-	var Candidates = new List<string> { AssetStem + Config.TypstDocumentExtension };
+	List<string> Candidates = [AssetStem + Config.TypstDocumentExtension];
 	foreach (var Base in SearchBases) {
 		var DirectorySuffix = "_" + Path.GetFileName(Base);
 		if (AssetStem.EndsWith(DirectorySuffix, StringComparison.Ordinal)) {
@@ -430,7 +435,7 @@ public static string? FindCompileGeneratorSource(string AssetStem, List<string> 
 public static string? FindCompileExistingAsset(string AssetPath, string AssetStem, List<string> SearchBases) {
 	// 先按 marker 原路徑找（普通圖與已預生成的 .gen.png 都走這條），
 	// 再試 .gen.svg 兄弟文件（與 Build 的現成 SVG 後備同義）。
-	var Names = new List<string> { Path.GetFileName(AssetPath) };
+	List<string> Names = [Path.GetFileName(AssetPath)];
 	if (AssetStem != "") {
 		Names.Add(AssetStem + Config.ImageGeneratedAssetSuffix + "." + Config.ImageExistingVectorFormat);
 	}
@@ -451,9 +456,9 @@ public static async Task<byte[]> CompileImageBytes(string SourcePath, string Roo
 	// 輸出先落臨時文件再讀回，避免 PNG 二進位走 stdout 的編碼不確定性。
 	var TempImage = Path.GetTempPath() / $"scriptorium-{Config.CompileCommand}-{Guid.NewGuid():N}.{Format.Format}";
 	try {
-		var CompileArgs = new List<string> {
+		List<string> CompileArgs = [
 			"compile", "--root", RootPath, "--format", Format.Format,
-		};
+		];
 		if (Format.Ppi is not null) {
 			// 位圖 PPI 由配置決定；向量格式不添加 --ppi。
 			CompileArgs.Add("--ppi");
@@ -462,7 +467,7 @@ public static async Task<byte[]> CompileImageBytes(string SourcePath, string Roo
 		AddTypstInputs(CompileArgs, Config.PdfTarget);
 		CompileArgs.Add(SourcePath);
 		CompileArgs.Add(TempImage);
-		await Exe(Typst, CompileArgs, Ct);
+		await Cmd(Typst, CompileArgs).Run(Ct);
 		return await File.ReadAllBytesAsync(TempImage, Ct);
 	} finally {
 		File.Delete(TempImage);
@@ -606,7 +611,7 @@ public static async Task Build(string ManifestPath, Pth OutRoot, CT Ct, bool Pre
 	// 因此來源已刪除或改名的文件不會自動從發布目錄移除，需由使用者另行明確清理。
 	await Mkdir(Output, Ct);
 	// 發布副本必須包含源文件和普通資產，因為 Typst 編譯時仍會按相對路徑讀取它們。
-	await Cp(Project/"*", Output, new(Overwrite: true), Ct);
+	await Cp(Project/"*", Output, new(ConflictResolution: ECpConflictResolution.Overwrite), Ct);
 	// 家族A接線（多層 ../ 直連 scriptorium，源樹爲 tinymist 雙 root 兼容而設）
 	// 在鏡像布局裏落點出界；只在副本裏改寫爲 root 絕對路徑，源碼不動。
 	await RewriteEntryImports(Output, Ct);
@@ -621,19 +626,19 @@ public static async Task Build(string ManifestPath, Pth OutRoot, CT Ct, bool Pre
 
 	// 先編譯 HTML：HTML 中的 marker 是資產發現的唯一來源。
 	// HTML 編譯先於 PDF，是因為只有 HTML export 會留下可供 AngleSharp 讀取的圖片 marker。
-	var HtmlPaths = new List<string>();
+	List<string> HtmlPaths = [];
 	foreach (var Doc in Docs) {
 		// Doc.Source 是發布副本內的相對 .typ 路徑；輸出文件則按入口名固定命名。
 		var OutputPath = Output/$"{Doc.Name}{Config.HtmlExtension}";
-		var CompileArgs = new List<string> {
+		List<string> CompileArgs = [
 			"compile", "--root", OutRoot, "--format", Config.HtmlFormat,
 			"--features", Config.HtmlFeature,
-		};
+		];
 		AddTypstInputs(CompileArgs, Config.HtmlTarget, Doc.Lang, Doc.Inputs);
 		CompileArgs.Add(Output/Doc.Source);
 		CompileArgs.Add(OutputPath);
-		// CsSh 的 Exe 統一處理進程啟動、stdout/stderr 和取消令牌。
-		await Exe(Typst, CompileArgs, Ct);
+		// CsSh 的 Cmd 統一處理進程啟動、stdout/stderr 和取消令牌。
+		await Cmd(Typst, CompileArgs).Run(Ct);
 		HtmlPaths.Add(OutputPath);
 	}
 
@@ -647,9 +652,9 @@ public static async Task Build(string ManifestPath, Pth OutRoot, CT Ct, bool Pre
 			// 同一個生成源同時輸出 SVG（HTML）和 PNG（其他發布用途）。
 			var Destination = Output/Image.AssetDirectory/$"{Image.Name}{Config.ImageGeneratedAssetSuffix}.{Format.Format}";
 			await Mkdir(Path.GetDirectoryName(Destination)!, Ct);
-			var CompileArgs = new List<string> {
+			List<string> CompileArgs = [
 				"compile", "--root", OutRoot, "--format", Format.Format,
-			};
+			];
 			if (Format.Ppi is not null) {
 				// 位圖 PPI 由配置決定；SVG 等向量格式不添加 --ppi。
 				CompileArgs.Add("--ppi");
@@ -658,7 +663,7 @@ public static async Task Build(string ManifestPath, Pth OutRoot, CT Ct, bool Pre
 			AddTypstInputs(CompileArgs, Config.PdfTarget);
 			CompileArgs.Add(Output/Image.Source);
 			CompileArgs.Add(Destination);
-			await Exe(Typst, CompileArgs, Ct);
+			await Cmd(Typst, CompileArgs).Run(Ct);
 		}
 	}
 
@@ -666,13 +671,13 @@ public static async Task Build(string ManifestPath, Pth OutRoot, CT Ct, bool Pre
 	foreach (var Doc in Docs) {
 		// PDF 不使用 HTML marker；此時所有 .gen 圖片已經存在於發布副本。
 		var OutputPath = Output/$"{Doc.Name}{Config.PdfExtension}";
-		var CompileArgs = new List<string> {
+		List<string> CompileArgs = [
 			"compile", "--root", OutRoot, "--format", Config.PdfFormat,
-		};
+		];
 		AddTypstInputs(CompileArgs, Config.PdfTarget, Doc.Lang, Doc.Inputs);
 		CompileArgs.Add(Output/Doc.Source);
 		CompileArgs.Add(OutputPath);
-		await Exe(Typst, CompileArgs, Ct);
+		await Cmd(Typst, CompileArgs).Run(Ct);
 	}
 
 	// 最後把 HTML marker 改成相對 src。
@@ -748,10 +753,10 @@ public static async Task PrepareRoot(Pth OutRoot, Pth AggregatorSource, CT Ct) {
 			await Mkdir(Destination, Ct);
 			// 空目錄（如重構後的 Internal/）只保形不復製：Cp 的 glob 空匹配會拋異常。
 			if (Directory.EnumerateFileSystemEntries(Entry).Any()) {
-				await Cp(FullPath(Entry)/"*", Destination, new(Overwrite: true), Ct);
+				await Cp(FullPath(Entry)/"*", Destination, new(ConflictResolution: ECpConflictResolution.Overwrite), Ct);
 			}
 		} else {
-			await Cp(FullPath(Entry), Destination, new(Overwrite: true), Ct);
+			await Cp(FullPath(Entry), Destination, new(ConflictResolution: ECpConflictResolution.Overwrite), Ct);
 		}
 	}
 	if (!IsFile(AggregatorSource)) {
@@ -759,7 +764,7 @@ public static async Task PrepareRoot(Pth OutRoot, Pth AggregatorSource, CT Ct) {
 	}
 	var ArticlesDestination = OutRoot/Config.ArticlesDirectoryName;
 	await Mkdir(ArticlesDestination, Ct);
-	await Cp(AggregatorSource, ArticlesDestination/Config.CommonTypstFileName, new(Overwrite: true), Ct);
+	await Cp(AggregatorSource, ArticlesDestination/Config.CommonTypstFileName, new(ConflictResolution: ECpConflictResolution.Overwrite), Ct);
 	// 家族B的聚合鏈是三層：文章 -> articles/_Common.typ -> ../_Common.typ -> ../tsinswreng-scriptorium/_.typ。
 	// 前兩跳在鏡像布局裏原樣成立（articles 聚合器原樣復制即可），
 	// 末跳的源版（_Mvn/_Common.typ）上穿一層出界，故輸出根的 _Common.typ 不復制源、
@@ -798,9 +803,9 @@ public static List<ResolvedDoc> ResolveV2Units(string Project, ProjectManifestV2
 	if (Manifest.SrcDirs.Count == 0) {
 		throw new Exception("SrcDirs must declare at least one source directory");
 	}
-	var Result = new List<ResolvedDoc>();
+	List<ResolvedDoc> Result = [];
 	var DocPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-	var DirPaths = new List<string>();
+	List<string> DirPaths = [];
 	// 源目錄的入口清單，供生成目錄按同名同位置繼承。
 	var SourceEntries = new Dictionary<string, List<DocEntryManifest>>(StringComparer.Ordinal);
 	foreach (var Dir in Manifest.SrcDirs) {
@@ -909,7 +914,7 @@ public static string ValidateRelativeDirectory(string Value, string Field) {
 public static List<ResolvedDoc> ResolveDocs(string Project, ProjectManifest Manifest) {
 	// 這裡只驗證 manifest 已列出的入口文件；其餘 .typ 文件不是文章入口。
 	// 返回的列表同時驅動 HTML、PDF 和 Markdown 三種輸出，故三者入口保持完全一致。
-	var Result = new List<ResolvedDoc>();
+	List<ResolvedDoc> Result = [];
 	var Names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 	var DocumentInputs = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
 	foreach (var Entry in Manifest.SrcDocs) {
@@ -1045,7 +1050,7 @@ public static async Task GenerateV2Dirs(Pth Output, ProjectManifestV2 Manifest, 
 			ClearDirectoryTree(TargetRoot);
 		}
 		await Mkdir(TargetRoot, Ct);
-		await Cp(SourceRoot/"*", TargetRoot, new(Overwrite: true), Ct);
+		await Cp(SourceRoot/"*", TargetRoot, new(ConflictResolution: ECpConflictResolution.Overwrite), Ct);
 		var Converted = 0;
 		foreach (var FilePath in Directory.EnumerateFiles(TargetRoot, "*", SearchOption.AllDirectories)) {
 			var Relative = Path.GetRelativePath(TargetRoot, FilePath).Replace(Path.DirectorySeparatorChar, '/');
@@ -1192,7 +1197,7 @@ public static List<HtmlImage> DiscoverHtmlImages(List<string> HtmlPaths, string 
 public static string? FindGeneratorSource(string Output, string HtmlDirectory, string AssetStem, string ProjectId) {
 	// 不解析 Typst 內容，只按資產文件名嘗試固定候選：完整名、去項目後綴名、首段名。
 	// 例如 Keyboard_AltNav.gen.svg 依次嘗試 Keyboard_AltNav.typ、Keyboard.typ 等候選。
-	var Candidates = new List<string> { AssetStem + Config.TypstDocumentExtension };
+	List<string> Candidates = [AssetStem + Config.TypstDocumentExtension];
 	var ProjectSuffix = "_" + ProjectId;
 	if (AssetStem.EndsWith(ProjectSuffix, StringComparison.Ordinal)) {
 		Candidates.Add(AssetStem[..^ProjectSuffix.Length] + Config.TypstDocumentExtension);
@@ -1281,11 +1286,10 @@ public static async Task<ManifestEnvelope> ReadManifest(string ManifestPath, CT 
 	// V1 與 V2 兩個 label 一次取出：查不到的 label 回空數組而不報錯，所以舊項目不改也能繼續構建。
 	// root 指 manifest 所在目錄：Typst 要求入口必須在 root 內（root 指他處實測報
 	// source file must be contained in project root）；manifest 是純 metadata、無 import。
-	await using var Command = Cmd(Typst, [
+	var Result = await Cmd(Typst, [
 		"eval", Config.ManifestQueryExpression, "--in", ManifestPath,
 		"--root", Path.GetDirectoryName(ManifestPath)!, "--pretty",
-	], Ct);
-	var Result = await Command.Text(Ct);
+	], new(Ct: Ct)).Text(Ct);
 	var Found = JsonSerializer.Deserialize<ManifestQueryResult>(Result.Stdout, Json)
 		?? throw new Exception($"empty manifest: {ManifestPath}");
 	if (Found.V1.Count > 0 && Found.V2.Count > 0) {
